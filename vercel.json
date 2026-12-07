@@ -3,7 +3,7 @@
     "rewrites":  [
                      {
                          "source":  "/api/:path*",
-                         "destination":  "https://arthur-reader-modify-latino.trycloudflare.com/api/:path*"
+                         "destination":  "https://diagnosis-impact-charms-tropical.trycloudflare.com/api/:path*"
                      },
                      {
                          "source":  "/((?!api/).*)",
