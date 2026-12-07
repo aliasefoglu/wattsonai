@@ -3,7 +3,7 @@
     "rewrites":  [
                      {
                          "source":  "/api/:path*",
-                         "destination":  "https://diagnosis-impact-charms-tropical.trycloudflare.com/api/:path*"
+                         "destination":  "https://pupils-scoop-haven-artistic.trycloudflare.com/api/:path*"
                      },
                      {
                          "source":  "/((?!api/).*)",
