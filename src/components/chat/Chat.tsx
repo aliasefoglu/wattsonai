@@ -79,6 +79,7 @@ function friendly(e: Error): string {
   const m = e.message || ''
   if (/qoşulmaq mümkün olmadı|Failed to fetch|NetworkError/i.test(m)) return 'Serverlə əlaqə qurulmadı. Bir az sonra yenidən cəhd edin.'
   if (/yarımçıq/i.test(m)) return 'Cavab yarımçıq qaldı. Yenidən cəhd edin.'
+  if ((e as { status?: number }).status === 429 && m) return m // fair-use limit of the public demo, already in Azerbaijani
   return 'Cavab hazırlanarkən xəta baş verdi. Yenidən cəhd edin.'
 }
 

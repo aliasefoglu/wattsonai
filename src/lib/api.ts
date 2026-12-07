@@ -10,13 +10,6 @@ export class ApiError extends Error {
   }
 }
 
-/** Protected public demo: the backend answers 401 until the visitor signs in on its login page (same origin via /api). */
-function toLogin(): never {
-  const next = window.location.pathname + window.location.search
-  window.location.assign(`/api/auth/login?next=${encodeURIComponent(next)}`)
-  throw new ApiError(401, 'Giriş tələb olunur.')
-}
-
 async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const opts: RequestInit = { ...init }
   if (init?.json !== undefined) {
@@ -30,7 +23,6 @@ async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Pr
     if ((e as Error).name === 'AbortError') throw e
     throw new ApiError(0, 'Backend serverinə qoşulmaq mümkün olmadı. start.ps1 ilə backend-i işə salın.')
   }
-  if (res.status === 401) toLogin()
   if (!res.ok) {
     let detail: unknown = null
     try {
@@ -208,8 +200,16 @@ export const api = {
       if ((e as Error).name === 'AbortError') throw e
       throw new ApiError(0, 'Backend serverinə qoşulmaq mümkün olmadı. start.ps1 ilə backend-i işə salın.')
     }
-    if (res.status === 401) toLogin()
-    if (!res.ok || !res.body) throw new ApiError(res.status, `Xəta ${res.status}`)
+    if (!res.ok || !res.body) {
+      // e.g. the public demo's fair-use limits (429) explain themselves in `detail`
+      let d: unknown = null
+      try {
+        d = ((await res.json()) as { detail?: unknown }).detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, typeof d === 'string' ? d : `Xəta ${res.status}`)
+    }
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     let buf = ''

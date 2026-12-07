@@ -16,6 +16,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import asyncio
+import contextvars
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,14 @@ STATE_FILE = DATA_DIR / "state.json"
 CONFIG_FILE = DATA_DIR / "building_config.json"
 AUDIT_FILE = DATA_DIR / "audit_log.jsonl"
 STAGING = RUNS / ".staging"            # analyses in progress; moved into RUNS only when complete
+if demo.ENABLED:
+    # open public demo: every visitor works in an own anonymous workspace (see demo.py)
+    UPLOADS = demo.Scoped(DATA_DIR, "uploads", True)
+    RUNS = demo.Scoped(OUTPUT_DIR, "runs", True)
+    STATE_FILE = demo.Scoped(DATA_DIR, "state.json", False)
+    CONFIG_FILE = demo.Scoped(DATA_DIR, "building_config.json", False)
+    AUDIT_FILE = demo.Scoped(DATA_DIR, "audit_log.jsonl", False)
+    STAGING = demo.Scoped(OUTPUT_DIR, "runs/.staging", True)
 INTERP_CACHE = OUTPUT_DIR / "ai_interpretations"
 for d in (UPLOADS, RUNS):
     d.mkdir(parents=True, exist_ok=True)
@@ -108,13 +117,14 @@ def _safe_id(x: str) -> str:
 
 def load_result(analysis_id: str) -> dict:
     analysis_id = _safe_id(analysis_id)
-    if analysis_id in _cache:
-        return _cache[analysis_id]
     p = RUNS / analysis_id / "result.json"
+    key = str(p)                          # keyed by the real path: a run is only found in its own workspace
+    if key in _cache:
+        return _cache[key]
     if not p.exists():
         raise HTTPException(404, "Analiz tapılmadı.")
     r = json.loads(p.read_text(encoding="utf-8"))
-    _cache[analysis_id] = r
+    _cache[key] = r
     return r
 
 
@@ -143,6 +153,9 @@ def _runs() -> list[Path]:
 async def _recover() -> None:
     """After a restart: drop half-written analyses, report an interrupted job honestly, keep explicit selections."""
     shutil.rmtree(STAGING, ignore_errors=True)
+    if demo.ENABLED:
+        task = asyncio.get_running_loop().create_task(demo.cleanup_loop(DATA_DIR, OUTPUT_DIR))
+        _tasks.add(task)
     st = _state()
     lj = st.get("last_job")
     if lj and lj.get("status") == "running":
@@ -227,7 +240,7 @@ async def upload_dataset(file: UploadFile = File(...), kind: str = Form("energy"
         meta["preview"] = _preview(data, name)
         meta["ok"] = meta["preview"]["ok"]
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8")
-    if kind != "equipment" and not any(j["status"] == "running" for j in jobs.values()):
+    if kind != "equipment" and not any(j["status"] == "running" for j in _own_jobs()):
         _set_state(current_dataset=ds_id, active_analysis=None, active_dataset=None)
     return meta
 
@@ -378,7 +391,8 @@ async def _run_job(job_id: str, body: RunIn) -> None:
         job["phase"] = _PHASE[name]
 
     try:
-        res = await loop.run_in_executor(executor, _pipeline, job, body, staging)
+        # the worker thread runs with this request's context (the visitor's workspace in the public demo)
+        res = await loop.run_in_executor(executor, contextvars.copy_context().run, _pipeline, job, body, staging)
         res.pop("_dir", None)
         if job.get("cancel_requested"):
             raise AnalysisCancelled()
@@ -402,7 +416,7 @@ async def _run_job(job_id: str, body: RunIn) -> None:
         if job.get("cancel_requested"):
             raise AnalysisCancelled()
         os.replace(staging, RUNS / aid)          # atomic publish: the run appears complete or not at all
-        _cache[aid] = res
+        _cache[str(RUNS / aid / "result.json")] = res
         meta = _dataset_meta(body.dataset_id)
         meta["last_analysis"] = aid
         (UPLOADS / body.dataset_id / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8")
@@ -443,13 +457,17 @@ async def analysis_run(body: RunIn):
     meta = _dataset_meta(body.dataset_id)
     if meta.get("kind") == "equipment":
         raise HTTPException(400, "Avadanlıq faylı enerji dataseti kimi analiz edilə bilməz.")
-    if any(j["status"] == "running" for j in jobs.values()):
+    if any(j["status"] == "running" for j in _own_jobs()):
         raise HTTPException(409, "Başqa analiz icra olunur. Bitməsini gözləyin və ya dayandırın.")
+    if any(j["status"] == "running" for j in jobs.values()):
+        # public demo: the computer runs one analysis at a time; another visitor's analysis is in progress
+        raise HTTPException(409, "Server hazırda başqa istifadəçinin analizini icra edir. 1–3 dəqiqə sonra yenidən cəhd edin.")
     job_id = uuid.uuid4().hex[:12]
     st = _state()
     jobs[job_id] = {"job_id": job_id, "status": "running", "phase": "validating", "stages": {k: {"status": "pending"} for k, _ in JOB_STAGES},
                     "stage_labels": dict(JOB_STAGES), "started": time.time(), "dataset_id": body.dataset_id,
-                    "dataset_name": meta.get("name"), "cancel_requested": False, "_previous_active": st.get("active_analysis")}
+                    "dataset_name": meta.get("name"), "cancel_requested": False, "_previous_active": st.get("active_analysis"),
+                    "_session": demo.SESSION.get()}
     # From now on this dataset is the one being worked on: no earlier result is presented as its result.
     _set_state(current_dataset=body.dataset_id, active_analysis=None, active_dataset=None)
     _persist_job(jobs[job_id])
@@ -461,7 +479,7 @@ async def analysis_run(body: RunIn):
 
 @app.get("/api/analysis/jobs/{job_id}")
 async def job_status(job_id: str):
-    if job_id not in jobs:
+    if job_id not in jobs or jobs[job_id].get("_session") != demo.SESSION.get():
         raise HTTPException(404, "İş tapılmadı.")
     return _job_public(jobs[job_id])
 
@@ -469,17 +487,29 @@ async def job_status(job_id: str):
 @app.post("/api/analysis/jobs/{job_id}/cancel")
 async def job_cancel(job_id: str):
     job = jobs.get(job_id)
-    if not job:
+    if not job or job.get("_session") != demo.SESSION.get():
         raise HTTPException(404, "İş tapılmadı.")
     if job["status"] == "running":
         job["cancel_requested"] = True    # honoured at the next stage boundary / while the AI is generating
     return _job_public(job)
 
 
+def _own_jobs() -> list[dict]:
+    """Jobs of the current workspace (all jobs when the app is not the public demo)."""
+    sid = demo.SESSION.get()
+    return [j for j in jobs.values() if j.get("_session") == sid]
+
+
 def _latest_job() -> dict | None:
-    if jobs:
-        return _job_public(max(jobs.values(), key=lambda j: j["started"]))
-    return _state().get("last_job")
+    own = _own_jobs()
+    if own:
+        return _job_public(max(own, key=lambda j: j["started"]))
+    lj = _state().get("last_job")
+    if lj and lj.get("status") == "running" and lj.get("job_id") not in jobs:
+        # the server restarted while this job was running: it will never finish
+        lj = {**lj, "status": "error", "phase": "failed", "error_kind": "data",
+              "error": "Analiz yarımçıq qaldı: server yenidən başladıldı. Analizi yenidən işə salın."}
+    return lj
 
 
 @app.get("/api/lifecycle")
@@ -542,7 +572,7 @@ def _summary(r: dict) -> dict:
 @app.post("/api/analysis/{analysis_id}/activate")
 async def analysis_activate(analysis_id: str):
     """Explicitly reopen a completed analysis from history; its dataset becomes the current dataset."""
-    if any(j["status"] == "running" for j in jobs.values()):
+    if any(j["status"] == "running" for j in _own_jobs()):
         raise HTTPException(409, "Analiz icra olunur. Bitməsini gözləyin və ya dayandırın.")
     r = load_result(analysis_id)
     _set_state(active_analysis=analysis_id, active_dataset=r.get("dataset_id"), current_dataset=r.get("dataset_id"))
@@ -626,7 +656,7 @@ def _forecast_for(r: dict) -> dict:
 @app.get("/api/analysis/{analysis_id}/forecast")
 async def analysis_forecast(analysis_id: str):
     r = load_result(analysis_id)
-    fc = await asyncio.get_running_loop().run_in_executor(None, _forecast_for, r)
+    fc = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, _forecast_for, r)
     return {"analysis_id": r["analysis_id"], "dataset_fingerprint": r["dataset_fingerprint"], **fc}
 
 
