@@ -39,7 +39,8 @@ $tunnelFile = Join-Path $run 'tunnel-url.txt'
 $keepTunnel = $false
 if (-not $NewTunnel -and (Test-Path $tunnelFile) -and (Test-Path (Join-Path $run 'cloudflared.pid'))) {
   $cfPid = [int](Get-Content (Join-Path $run 'cloudflared.pid'))
-  if (Get-Process -Id $cfPid -Name cloudflared -ErrorAction SilentlyContinue) { $keepTunnel = $true; $tunnel = (Get-Content $tunnelFile -Raw).Trim() }
+  $cfp = Get-Process -Id $cfPid -ErrorAction SilentlyContinue
+  if ($cfp -and $cfp.ProcessName -eq 'cloudflared') { $keepTunnel = $true; $tunnel = (Get-Content $tunnelFile -Raw).Trim() }
 }
 
 # ---------------------------------------------------------------- 3. stop only the previous DEMO services
