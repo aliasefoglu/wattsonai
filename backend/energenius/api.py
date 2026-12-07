@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .ai.context import assemble_context, build_context, fallback_answer, has_analytics, merge_plan, plan_retrieval
 from .ai.gateway import FINDING_SCHEMA, AIUnavailable, FindingReport, gateway, unsupported_numbers
-from .ai import smalltalk
+from .ai import analytics_qa, live_commands, smalltalk
 from . import demo
 from .ai.prompt import GREETING
 from .config import DATA_DIR, MODEL_VERSION, OUTPUT_DIR, BuildingConfig, DetectionConfig
@@ -1000,6 +1000,10 @@ async def ai_config(body: AIConfigIn):
 async def ai_chat(body: ChatIn):
     r = active_result()
     q = str(body.messages[-1].get("content", ""))[:2000]
+    direct = _direct_answer(q, r)
+    if direct:
+        return {"ok": True, "source": direct["source"], "answer": direct["answer"], "action": direct.get("action"), "meta": {},
+                "analysis_id": r["analysis_id"] if r else None}
     ctx = build_context(q, r, body.page, body.page_state, _synthetic_for(r), _series_for(r))
     try:
         ans, meta = await gateway.ask(body.messages, ctx)
@@ -1008,6 +1012,35 @@ async def ai_chat(body: ChatIn):
     except AIUnavailable as e:
         return {"ok": False, "source": "deterministic", "reason": str(e), "answer": fallback_answer(q, ctx),
                 "health": await gateway.health(force=True), "analysis_id": r["analysis_id"] if r else None}
+
+
+def _direct_answer(q: str, r: dict | None) -> dict | None:
+    """Deterministic chat answers: allowlisted Wattson Live commands and numerical questions about the active
+    analysis (computed from the full hourly series). None when the question needs the language model."""
+    try:
+        floors = building_config().floors
+    except Exception:  # noqa: BLE001 - a broken config must not break the chat
+        floors = None
+    cmd = live_commands.parse(q, floors)
+    qa = analytics_qa.answer(q, r, _series_for(r)) if (cmd is None or cmd.get("finding")) else None
+    if cmd is None and qa is None:
+        return None
+    parts, facts, action = [], [], None
+    if qa:
+        parts.append(qa["text"])
+        facts = qa["facts"]
+    if cmd:
+        if cmd.get("type") == "live":
+            if cmd.get("finding") == "top":
+                top = next((f for f in facts if f.get("evidence")), None)
+                if top:
+                    cmd["finding"] = top["evidence"][0]
+                else:
+                    cmd.pop("finding")
+            action = cmd
+        parts.insert(0, live_commands.describe(cmd))
+    return {"source": "analytics" if qa else "command", "intent": qa["intent"] if qa else "live",
+            "answer": analytics_qa.ai_answer_dict("\n\n".join(parts), facts), "action": action}
 
 
 _EID_ANY = re.compile(r"EV-[A-F0-9]{6}-\d{2}")
@@ -1137,6 +1170,18 @@ async def ai_chat_stream(body: ChatIn):
             yield json.dumps({"type": "done", "ok": True, "source": "smalltalk", "intent": "chat", "answer": ans, "meta": {},
                               "analysis_id": aid}, ensure_ascii=False) + NL
         return StreamingResponse(quick(), media_type="application/x-ndjson")
+    direct = _direct_answer(q, r)
+    if direct:
+        # numerical questions and allowlisted Wattson Live commands: computed, never guessed by the model
+        NL = chr(10)
+
+        async def instant():
+            _chat_log({"t": datetime.now().isoformat(timespec="seconds"), "q": q[:200], "source": direct["source"], "intent": direct.get("intent")})
+            yield json.dumps({"type": "plan", "intent": direct.get("intent"), "analytic": True}) + NL
+            yield json.dumps({"type": "delta", "text": direct["answer"]["answer_az"]}, ensure_ascii=False) + NL
+            yield json.dumps({"type": "done", "ok": True, "source": direct["source"], "intent": direct.get("intent"), "answer": direct["answer"],
+                              "action": direct.get("action"), "meta": {}, "analysis_id": aid}, ensure_ascii=False, default=str) + NL
+        return StreamingResponse(instant(), media_type="application/x-ndjson")
     plan = plan_retrieval(q, body.page, body.page_state)
     ctx = _chat_context(q, r, body, plan)
 

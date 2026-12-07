@@ -203,3 +203,61 @@
   .no-print { display: none !important; }
   body { background: white; }
 }
+
+/* ------------------------------------------------------------------ Wattson Live */
+.live-workspace {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 310px;
+  gap: 16px;
+  min-height: 620px;
+}
+.live-scene {
+  position: relative;
+  min-width: 0;
+  min-height: 620px;
+  overflow: hidden;
+  border-radius: 24px;
+  background: #EDF1ED;
+  touch-action: none;
+}
+.live-scene:fullscreen { border-radius: 0; }
+.live-inspector { max-height: 720px; overflow-y: auto; }
+.live-input {
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--color-heading);
+}
+.live-input:focus { outline: 2px solid var(--color-brand-soft); border-color: var(--color-brand); }
+.live-range { -webkit-appearance: none; appearance: none; background: transparent; height: 48px; cursor: pointer; }
+.live-range::-webkit-slider-runnable-track { height: 48px; background: transparent; }
+.live-range::-moz-range-track { height: 48px; background: transparent; }
+.live-range::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 48px; background: var(--color-brand); border-radius: 2px; box-shadow: 0 0 0 3px rgba(23, 107, 73, .15); }
+.live-range::-moz-range-thumb { width: 3px; height: 48px; background: var(--color-brand); border: 0; border-radius: 2px; }
+.live-workspace.is-full { grid-template-columns: minmax(0, 1fr); }
+.live-workspace.is-full > .live-controls, .live-workspace.is-full > .live-inspector { display: none; }
+.live-workspace.is-full .live-scene, .live-workspace.is-explore .live-scene { min-height: min(78vh, 860px); }
+.live-workspace.is-explore .live-scene { touch-action: none; }
+@media (max-width: 1200px) {
+  .live-workspace:not(.is-full) { grid-template-columns: 160px minmax(0, 1fr) 270px; }
+}
+@media (max-width: 900px) {
+  .live-workspace, .live-workspace:not(.is-full) { grid-template-columns: minmax(0, 1fr); }
+  .live-workspace > * { min-width: 0; max-width: 100%; }
+  .live-scenario-select { flex: 1 1 100%; min-width: 0; }
+  .live-scene { min-height: 460px; order: 1; }
+  .live-controls { order: 2; }
+  .live-inspector { order: 3; max-height: none; }
+  .live-controls { flex-direction: row; flex-wrap: wrap; gap: 12px; }
+  .live-controls > div { min-width: 0; max-width: 100%; }
+  .live-chiprow { flex-direction: row !important; overflow-x: auto; gap: 4px; scrollbar-width: none; }
+  .live-floors { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+}
+
+/* immersive walk-through: the 3D world fills the window; only a floating HUD remains (Esc / Çıxış restores the layout) */
+.live-workspace.is-explore .live-scene { position: fixed; inset: 0; z-index: 90; min-height: 0; border-radius: 0; order: 0; }
+html.live-immersive, html.live-immersive body { overflow: hidden; }
+

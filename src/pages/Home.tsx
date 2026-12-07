@@ -498,6 +498,31 @@ export default function Home() {
         </div>
       </section>
 
+      {/* ── Wattson Live (flagship) ───────────────────────────────────────── */}
+      <section className="ds-container mt-16" aria-label="Wattson Live">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-[#CFE3D7] bg-[#EEF5F0] px-6 py-6 sm:px-8">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-brand">
+              <span className="relative flex size-2" aria-hidden>
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-brand opacity-50 motion-reduce:animate-none" />
+                <span className="relative inline-flex size-2 rounded-full bg-brand" />
+              </span>
+              Wattson Live
+            </div>
+            <h2 className="ds-h2 mt-1">Binanı canlı idarə et</h2>
+            <p className="ds-body mt-1.5 max-w-[620px]">Binanızın enerji vəziyyətini izləyin, AI qərarlarını yoxlayın və optimallaşdırmanı simulyasiya edin.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link to="/live" className="group ds-btn ds-btn-primary">
+              Binanı canlı idarə et <ArrowRight size={16} className="transition group-hover:translate-x-0.5" />
+            </Link>
+            <Link to="/live?mode=explore" className="ds-btn ds-btn-secondary">
+              Binanı kəşf et
+            </Link>
+          </div>
+        </div>
+      </section>
+
       {/* ── active analysis ──────────────────────────────────────────────── */}
       <section className="ds-container mt-16" aria-label="Aktiv analizin göstəriciləri">
         <AnimatePresence>{run.phase !== 'idle' && <RunCard run={run} onClose={() => setRun({ phase: 'idle' })} />}</AnimatePresence>

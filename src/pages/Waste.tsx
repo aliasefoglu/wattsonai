@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Area, Bar, BarChart, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import {
@@ -201,6 +201,9 @@ function EvidenceDrawer({ ev, onClose }: { ev: WasteEvent; onClose: () => void }
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <IncludeSwitch ev={ev} />
+          <Link to={`/live?finding=${encodeURIComponent(ev.eid)}`} className="ds-btn ds-btn-secondary ds-btn-sm">
+            3D simulyasiyada göstər
+          </Link>
           <span className="text-[13px] text-muted">
             Sübut ID {ev.eid}
             {!ev.selected && ' · zəif namizəd, rəsmi siyahıda deyil'}

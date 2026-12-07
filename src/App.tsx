@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react'
-import { Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { AppShell } from './components/layout/AppShell'
 import { ChatWidget } from './components/chat/ChatWidget'
 import { Spinner } from './components/ui'
@@ -11,7 +11,7 @@ const DataCenter = lazy(() => import('./pages/DataCenter'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const Waste = lazy(() => import('./pages/Waste'))
 const Forecast = lazy(() => import('./pages/Forecast'))
-const Twin = lazy(() => import('./pages/Twin'))
+const WattsonLive = lazy(() => import('./features/wattson-live/WattsonLivePage'))
 const Control = lazy(() => import('./pages/Control'))
 const Savings = lazy(() => import('./pages/Savings'))
 const Assistant = lazy(() => import('./pages/Assistant'))
@@ -30,6 +30,23 @@ export default function App() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [pathname])
+
+  // validated Wattson Live commands from the assistant ("8-ci mərtəbəni göstər", "Bayram ssenarisini aç", ...)
+  const navigate = useNavigate()
+  useEffect(() => {
+    const h = (e: Event) => {
+      const a = (e as CustomEvent<Record<string, unknown>>).detail ?? {}
+      const q = new URLSearchParams()
+      const scen = ['normal', 'meeting', 'holiday', 'chiller', 'afterhours', 'conflict']
+      if (typeof a.scenario === 'string' && scen.includes(a.scenario)) q.set('scenario', a.scenario)
+      if (typeof a.floor === 'number' && Number.isInteger(a.floor) && a.floor > 0 && a.floor < 200) q.set('floor', String(a.floor))
+      if (typeof a.finding === 'string' && /^(top|EV-[A-F0-9]{6}-\d{2})$/.test(a.finding)) q.set('finding', a.finding)
+      if (a.select === 'meeting_room') q.set('select', 'meeting_room')
+      navigate(`/live${q.toString() ? `?${q}` : ''}`)
+    }
+    window.addEventListener('wattson:live', h)
+    return () => window.removeEventListener('wattson:live', h)
+  }, [navigate])
 
   useEffect(() => {
     refreshActive()
@@ -55,7 +72,8 @@ export default function App() {
             <Route path="/analytics" element={<Analytics />} />
             <Route path="/waste" element={<Waste />} />
             <Route path="/forecast" element={<Forecast />} />
-            <Route path="/twin" element={<Twin />} />
+            <Route path="/live" element={<WattsonLive />} />
+            <Route path="/twin" element={<Navigate to="/live" replace />} />
             <Route path="/control" element={<Control />} />
             <Route path="/savings" element={<Savings />} />
             <Route path="/assistant" element={<Assistant />} />

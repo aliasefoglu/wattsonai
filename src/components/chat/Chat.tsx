@@ -124,6 +124,8 @@ export async function sendChat(text: string, page: string) {
     if (raf) cancelAnimationFrame(raf)
     patchLast({ content: res.answer.answer_az, res, streaming: false, fetching: false })
     doneAt = Date.now()
+    // allowlisted Wattson Live command (validated again by the app before navigating)
+    if (res.action && res.action.type === 'live') window.dispatchEvent(new CustomEvent('wattson:live', { detail: res.action }))
     if (!res.ok) refreshAI()
   } catch (e) {
     if (raf) cancelAnimationFrame(raf)

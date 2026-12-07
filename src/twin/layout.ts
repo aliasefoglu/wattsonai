@@ -27,40 +27,54 @@ export function footprint(floorArea: number, floorH: number): Footprint {
   const W = D * ratio
   const coreW = W * 0.34
   const coreD = D * 0.3
-  const band = Math.max(4.5, (D - coreD) / 2 - 2.2)
+  // room band leaves a ~2.7 m corridor ring around the core (comfortable office corridor width)
+  const band = Math.max(4.5, (D - coreD) / 2 - 2.75)
   return { W, D, coreW, coreD, band, floorH }
 }
 
-export function layoutFloor(rooms: Room[], fp: Footprint): RoomBox[] {
+/**
+ * Rooms are placed around the perimeter band. `gap` keeps a span of the front facade free (x from gap[0] to gap[1]),
+ * e.g. for the double-height entrance lobby of the ground floor.
+ */
+export function layoutFloor(rooms: Room[], fp: Footprint, gap?: [number, number]): RoomBox[] {
   const { W, D, band } = fp
-  const sides = [
-    { len: W, kind: 'front' as const },
-    { len: D - 2 * band, kind: 'right' as const },
-    { len: W, kind: 'back' as const },
-    { len: D - 2 * band, kind: 'left' as const },
-  ]
+  type Kind = 'front' | 'right' | 'back' | 'left'
+  const sides: { len: number; kind: Kind; x0?: number }[] = gap
+    ? [
+        { len: W / 2 - gap[1], kind: 'front', x0: gap[1] },
+        { len: D - 2 * band, kind: 'right' },
+        { len: W, kind: 'back' },
+        { len: D - 2 * band, kind: 'left' },
+        { len: gap[0] + W / 2, kind: 'front', x0: -W / 2 },
+      ]
+    : [
+        { len: W, kind: 'front' },
+        { len: D - 2 * band, kind: 'right' },
+        { len: W, kind: 'back' },
+        { len: D - 2 * band, kind: 'left' },
+      ]
   const L = sides.reduce((s, x) => s + x.len, 0)
   const total = rooms.reduce((s, r) => s + r.area_m2, 0) || 1
   const out: RoomBox[] = []
   let pos = 0
-  const gap = 0.18
+  const gapM = 0.18
   for (const r of rooms) {
     const w = (r.area_m2 / total) * L
     // find side for the room centre
     let c = pos + w / 2
     let si = 0
-    while (si < 3 && c > sides[si].len) {
+    while (si < sides.length - 1 && c > sides[si].len) {
       c -= sides[si].len
       si++
     }
     const s = sides[si]
-    const ww = Math.max(0.6, Math.min(w, s.len) - gap)
+    const ww = Math.max(0.6, Math.min(w, s.len) - gapM)
     const t = Math.min(Math.max(c, ww / 2), s.len - ww / 2)
     let box: RoomBox
-    if (s.kind === 'front') box = { id: r.id, floor: r.floor, x: -W / 2 + t, z: D / 2 - band / 2, w: ww, d: band - gap, rot: 0 }
-    else if (s.kind === 'right') box = { id: r.id, floor: r.floor, x: W / 2 - band / 2, z: D / 2 - band - t, w: ww, d: band - gap, rot: 1 }
-    else if (s.kind === 'back') box = { id: r.id, floor: r.floor, x: W / 2 - t, z: -D / 2 + band / 2, w: ww, d: band - gap, rot: 0 }
-    else box = { id: r.id, floor: r.floor, x: -W / 2 + band / 2, z: -D / 2 + band + t, w: ww, d: band - gap, rot: 1 }
+    if (s.kind === 'front') box = { id: r.id, floor: r.floor, x: (s.x0 ?? -W / 2) + t, z: D / 2 - band / 2, w: ww, d: band - gapM, rot: 0 }
+    else if (s.kind === 'right') box = { id: r.id, floor: r.floor, x: W / 2 - band / 2, z: D / 2 - band - t, w: ww, d: band - gapM, rot: 1 }
+    else if (s.kind === 'back') box = { id: r.id, floor: r.floor, x: W / 2 - t, z: -D / 2 + band / 2, w: ww, d: band - gapM, rot: 0 }
+    else box = { id: r.id, floor: r.floor, x: -W / 2 + band / 2, z: -D / 2 + band + t, w: ww, d: band - gapM, rot: 1 }
     out.push(box)
     pos += w
   }

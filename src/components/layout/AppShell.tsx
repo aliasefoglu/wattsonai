@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Bot, Building2, ChevronDown, Cpu, Database, FileSpreadsheet, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, SearchCheck, Settings, TrendingUp, Upload, X,
+  Bot, ChevronDown, Cpu, Database, FileSpreadsheet, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, SearchCheck, Settings, TrendingUp, Upload, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useApp } from '../../state/store'
@@ -26,7 +26,6 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Optimallaşdırma',
     items: [
-      { to: '/twin', label: 'Rəqəmsal əkiz', hint: 'Binanın interaktiv 3D modeli', icon: Building2 },
       { to: '/control', label: 'Ağıllı idarəetmə', hint: 'Tövsiyələr və idarəetmə simulyasiyası', icon: Cpu },
       { to: '/savings', label: 'Enerji və maliyyə qənaəti', hint: 'Qənaət ssenariləri və tədbirlər', icon: PiggyBank },
     ],
@@ -126,6 +125,24 @@ function Dropdown({ group, open, onOpen, onClose }: { group: NavGroup; open: boo
   )
 }
 
+/** Top-level flagship entry: restrained green treatment with a small live indicator. */
+function LiveLink() {
+  return (
+    <NavLink
+      to="/live"
+      className={({ isActive }) =>
+        `${linkBase} gap-2 ${isActive ? 'bg-brand-soft text-brand' : 'text-brand hover:bg-brand-soft'}`
+      }
+    >
+      <span className="relative flex size-2" aria-hidden>
+        <span className="absolute inline-flex size-full animate-ping rounded-full bg-brand opacity-50 motion-reduce:animate-none" />
+        <span className="relative inline-flex size-2 rounded-full bg-brand" />
+      </span>
+      Wattson Live
+    </NavLink>
+  )
+}
+
 function StatusMenu() {
   const backend = useApp((s) => s.backend)
   const ai = useApp((s) => s.ai)
@@ -194,6 +211,9 @@ function MobileMenu({ onClose }: { onClose: () => void }) {
       <NavLink to="/" end onClick={onClose} className={({ isActive }) => `block rounded-[14px] px-3 py-2.5 text-[15px] font-medium ${isActive ? 'bg-brand-soft text-brand' : 'text-heading hover:bg-page'}`}>
         Ana səhifə
       </NavLink>
+      <NavLink to="/live" onClick={onClose} className={({ isActive }) => `mt-1 flex items-center gap-2 rounded-[14px] px-3 py-2.5 text-[15px] font-medium ${isActive ? 'bg-brand-soft text-brand' : 'text-brand hover:bg-page'}`}>
+        <span className="size-2 rounded-full bg-brand" aria-hidden /> Wattson Live
+      </NavLink>
       {NAV_GROUPS.map((g) => (
         <div key={g.label} className="mt-2">
           <div className="px-3 pt-2 pb-1 text-[12px] text-muted">{g.label}</div>
@@ -245,15 +265,16 @@ function TopNav() {
           <NavLink to="/" end className={({ isActive }) => `${linkBase} ${isActive ? 'bg-page text-heading' : 'text-body hover:text-heading'}`}>
             Ana səhifə
           </NavLink>
-          {NAV_GROUPS.map((g) => (
+          {NAV_GROUPS.map((g, gi) => [
+            gi === 0 && <LiveLink key="live" />,
             <Dropdown
               key={g.label}
               group={g}
               open={openGroup === g.label}
               onOpen={() => setOpenGroup(g.label)}
               onClose={() => setOpenGroup((cur) => (cur === g.label ? null : cur))}
-            />
-          ))}
+            />,
+          ])}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">

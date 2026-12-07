@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "test:sim": "rolldown tests/live-sim.test.ts -p node -f esm -o node_modules/.cache/live-sim.test.mjs && node node_modules/.cache/live-sim.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/hanken-grotesk": "^5.3.0",

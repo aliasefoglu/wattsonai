@@ -291,9 +291,18 @@ export interface AIAnswer {
   corrected_references?: string[]
 }
 
+export interface LiveAction {
+  type: 'live'
+  floor?: number
+  scenario?: string
+  finding?: string
+  select?: 'meeting_room'
+}
+
 export interface ChatResponse {
   ok: boolean
-  source: 'qwen' | 'deterministic'
+  source: 'qwen' | 'deterministic' | 'analytics' | 'command' | 'smalltalk'
+  action?: LiveAction | null
   answer: AIAnswer
   reason?: string
   meta?: { cached: boolean; latency_s?: number; first_token_s?: number | null; model: string; streamed?: boolean }
