@@ -1,0 +1,13 @@
+# Wattson AI backend (tested with Python 3.13, Anaconda distribution)
+pandas>=2.2
+numpy>=2.0
+scikit-learn>=1.5
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+pydantic>=2.9
+openpyxl>=3.1
+httpx>=0.27
+# tests / developer tools (optional)
+pytest>=8
+playwright>=1.47  # optional: browser E2E (scripts/ui_e2e.py) with the installed Google Chrome

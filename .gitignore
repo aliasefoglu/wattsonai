@@ -1,0 +1,34 @@
+node_modules
+dist
+.env
+# confidential datasets and generated results — never commit
+data/
+outputs/
+*.xlsx
+*.xls
+energy_clean.csv
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+backend/.venv/
+legacy/
+.run/
+
+# Local backups and build cache
+.backup/
+*.tsbuildinfo
+*.log
+
+# Environment and secrets
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local AI model files
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth

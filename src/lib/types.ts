@@ -1,0 +1,347 @@
+export interface QualityIssue {
+  code: string
+  severity: 'info' | 'warning' | 'error'
+  message: string
+  count: number
+  examples: string[]
+}
+
+export interface EventHypothesis {
+  cause: string
+  confirmation: string
+  prevention: string
+  inference: string[]
+  status: string
+}
+
+export interface WasteEvent {
+  eid: string
+  kind: 'period' | 'recurring' | 'spike' | 'allday'
+  series: string
+  daypart: string
+  start: string
+  end: string
+  hours: number
+  days: number
+  actual_kwh: number
+  expected_kwh: number
+  excess_kwh: number
+  excess_low_kwh: number
+  excess_high_kwh: number
+  rel_excess: number | null
+  z: number
+  confidence: number
+  methods: {
+    baselines: Record<string, number>
+    knn_excess_kwh: number | null
+    knn_comparables_per_hour: number
+    agreeing_methods: number
+    total_methods: number
+    isolation_forest_share: number
+    cusum_score: number
+    trend_slope_kwh_per_day: number
+    rule?: string
+    share_days_elevated?: number
+    allday_rule?: string
+    merged_from?: string[]
+  }
+  context: {
+    mean_temp_c: number
+    min_temp_c: number
+    max_temp_c: number
+    mean_occupancy: number | null
+    workday_share: number
+    mean_actual_kwh_h: number
+    mean_expected_kwh_h: number
+    hours_of_day: number[]
+    affected_dates: number
+    reference?: string
+  }
+  hypothesis: EventHypothesis
+  evidence_short: string
+  selected: boolean
+  rank: number
+}
+
+export interface SavingsItem {
+  key: string
+  name: string
+  eligible_kwh: number
+  recovery: number
+  saved_kwh: number
+  annual_kwh: number
+  annual_azn: number | null
+  implementation_cost_azn: number | null
+  payback_years: number | null
+  co2_kg: number | null
+  provenance: string
+}
+
+export interface SavingsScenario {
+  label: string
+  items: SavingsItem[]
+  total_annual_kwh: number
+  total_annual_azn: number | null
+  share_of_consumption: number | null
+}
+
+export interface Intervention {
+  key: string
+  name: string
+  applies: string
+  recovery: number
+  difficulty: string
+  comfort: string
+  eligible_kwh: number
+  eligible_low_kwh: number
+  eligible_high_kwh: number
+  events: string[]
+  provenance?: string
+  assumption?: string
+}
+
+export interface SavingsResult {
+  detected_excess_kwh: number
+  recoverable_base_kwh: number
+  interventions: Intervention[]
+  scenarios: Record<'conservative' | 'base' | 'optimistic', SavingsScenario>
+  annualisation_factor: number
+  tariff_azn_per_kwh: number | null
+  tariff_status: string
+  emission_status: string
+  overlap_method: string
+  settings: SavingsSettings
+}
+
+export interface SavingsSettings {
+  tariff_azn_per_kwh: number | null
+  emission_factor_kg_per_kwh: number | null
+  recovery_overrides: Record<string, number>
+  implementation_cost_azn: Record<string, number>
+  occupancy_control_enabled: boolean
+  occupancy_lighting_share: number
+  occupancy_control_reduction: number
+  low_occupancy_ratio: number
+}
+
+export interface BuildingConfig {
+  name: string
+  building_type: string
+  city: string
+  gross_area_m2: number
+  floors: number
+  rooms_per_floor: number
+  rooms_by_floor: number[] | null
+  floor_areas_m2: number[] | null
+  floor_height_m: number
+  staff_count: number
+  duty_staff_min: number
+  duty_staff_max: number
+  work_start_hour: number
+  work_end_hour: number
+  common_area_share: number
+}
+
+export interface CvMetrics {
+  mae: number
+  rmse: number
+  medae: number
+  wape: number
+  bias: number
+  n: number
+  coverage95?: number
+  by_regime?: Record<string, CvMetrics>
+}
+
+export interface Analysis {
+  analysis_id: string
+  dataset_id: string | null
+  dataset_name: string
+  dataset_fingerprint: string
+  created_at: string
+  model_version: string
+  dataset_period: { start: string; end: string }
+  building_configuration: BuildingConfig
+  preprocessing_summary: Record<string, number | string | null>
+  quality_issues: QualityIssue[]
+  transformations: string[]
+  schema: {
+    mapping: Record<string, string>
+    confidence: Record<string, string>
+    header_row: number | null
+    source_columns: string[]
+    metadata: Record<string, string>
+    file_kind: string
+    sheet: string | null
+    warnings: string[]
+  }
+  kpis: {
+    total_kwh: number
+    expected_kwh: number
+    excess_kwh: number
+    waste_share: number | null
+    events_selected: number
+    events_candidates: number
+    high_confidence: number
+    annual_savings_kwh_base: number
+    annual_savings_azn_base: number | null
+  }
+  monthly: { actual: number; expected: number; label: string; period: string }[]
+  events: WasteEvent[]
+  savings: SavingsResult
+  equipment: { group: string; kwh: number; share_pct: number | null; share_calc_pct: number }[] | null
+  equipment_check: { equipment_total_kwh: number; hourly_total_kwh: number; difference_pct: number | null } | null
+  baselines: Record<string, { name: string; iterations: unknown[]; train_rows: number }>
+  series_info: Record<string, Record<string, number>>
+  validation_metadata: { baseline_cv: { folds: number; scheme: string; models: Record<string, CvMetrics> } }
+  timings_s: Record<string, number>
+  limitations: string[]
+  model_parameters: Record<string, number | boolean>
+  software: Record<string, string>
+  /** compact forecast summary (absent on analyses completed before the forecast stage existed) */
+  forecast?: ForecastSummary | null
+}
+
+export interface TimeSeries {
+  ts: string[]
+  actual: (number | null)[]
+  expected: number[]
+  expected_model: number[]
+  lower: number[]
+  upper: number[]
+  temperature: number[]
+  occupancy: number[] | null
+  workday: number[]
+  daypart: string[]
+  event: string[]
+  iso: number[]
+  train: number[]
+}
+
+export interface Room {
+  id: string
+  floor: number
+  index: number
+  type: string
+  type_label: string
+  area_m2: number
+  capacity: number
+  lighting_w_m2: number
+  plug_w_m2: number
+  essential: boolean
+  provenance: string
+}
+
+export interface Inventory {
+  floors: { floor: number; gross_area_m2: number; usable_area_m2: number; common_area_m2: number; rooms: number; capacity: number }[]
+  rooms: Room[]
+  total_rooms: number
+  check: { assigned_room_area_m2: number; gross_area_m2: number; within_gross: boolean }
+  provenance: string
+}
+
+export interface RoomState {
+  id: string
+  occupancy: number
+  indoor_temp_c: number
+  lighting: 'on' | 'off'
+  hvac_mode: 'heat' | 'cool' | 'vent' | 'setback'
+  ventilation: string
+  plug: string
+  sim_kwh: number
+}
+
+export interface Snapshot {
+  ts: string
+  measured_building_kwh: number
+  expected_building_kwh: number | null
+  outdoor_temp_c: number
+  occupancy_total: number
+  workday: boolean
+  rooms: RoomState[]
+  floors: { floor: number; occupancy: number; sim_kwh: number; rooms_occupied: number }[]
+  provenance: Record<string, string>
+}
+
+export interface AIHealth {
+  enabled: boolean
+  reachable: boolean
+  model_available: boolean
+  model: string
+  loaded?: boolean
+  version?: string | null
+  message: string
+  queue?: number
+  think?: boolean
+  installed_models?: string[]
+}
+
+export interface AIAnswer {
+  answer_az: string
+  summary: string
+  evidence_ids: string[]
+  possible_causes: string[]
+  recommendations: string[]
+  verification_actions: string[]
+  limitations: string[]
+  data_provenance: string[]
+  suggested_followups: string[]
+  unsupported_numbers?: string[]
+  mismatched_references?: string[]
+  corrected_references?: string[]
+}
+
+export interface ChatResponse {
+  ok: boolean
+  source: 'qwen' | 'deterministic'
+  answer: AIAnswer
+  reason?: string
+  meta?: { cached: boolean; latency_s?: number; first_token_s?: number | null; model: string; streamed?: boolean }
+  analysis_id: string | null
+}
+
+export interface ForecastModelScore {
+  key: string
+  name: string
+  description: string
+  wape: number | null
+  mae: number | null
+  origins: number
+}
+
+export interface ForecastSummary {
+  status: 'ok' | 'insufficient' | 'error'
+  reason?: string
+  version?: string
+  uses_weather?: boolean
+  history_days?: number
+  min_history_days?: number
+  model?: { key: string; name: string; description: string }
+  horizon_days?: number
+  forecast_start?: string
+  forecast_end?: string
+  totals?: {
+    forecast_kwh: number
+    lower_kwh: number
+    upper_kwh: number
+    mean_daily_kwh: number
+    previous_period_kwh: number | null
+    peak_hour: string
+    peak_kwh: number
+  }
+  assumptions?: string[]
+  validation?: { origins: number; wape: number | null; mae_kwh: number | null; naive_wape: number | null; skill_vs_naive: number | null; method?: string; models?: ForecastModelScore[] }
+}
+
+export interface Forecast extends ForecastSummary {
+  analysis_id: string
+  dataset_fingerprint: string
+  history_end?: string
+  interval?: string
+  assumed_nonworking_days?: string[]
+  hourly?: { history_ts: string[]; history: (number | null)[]; ts: string[]; forecast: number[]; lower: number[]; upper: number[] }
+  daily?: {
+    history: { date: string; kwh: number | null }[]
+    forecast: { date: string; kwh: number; lower: number; upper: number; workday: boolean; weekday: string }[]
+  }
+}
