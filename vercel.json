@@ -1,0 +1,13 @@
+{
+    "$schema":  "https://openapi.vercel.sh/vercel.json",
+    "rewrites":  [
+                     {
+                         "source":  "/api/:path*",
+                         "destination":  "https://arthur-reader-modify-latino.trycloudflare.com/api/:path*"
+                     },
+                     {
+                         "source":  "/((?!api/).*)",
+                         "destination":  "/index.html"
+                     }
+                 ]
+}
