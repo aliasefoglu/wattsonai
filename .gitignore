@@ -32,3 +32,7 @@ legacy/
 *.onnx
 *.pt
 *.pth
+
+# editor / manual backups
+*.bak
+*.orig

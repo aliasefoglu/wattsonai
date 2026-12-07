@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .ai.context import assemble_context, build_context, fallback_answer, has_analytics, merge_plan, plan_retrieval
 from .ai.gateway import FINDING_SCHEMA, AIUnavailable, FindingReport, gateway, unsupported_numbers
 from .ai import smalltalk
+from . import demo
 from .ai.prompt import GREETING
 from .config import DATA_DIR, MODEL_VERSION, OUTPUT_DIR, BuildingConfig, DetectionConfig
 from .export import official_table, validate_official, write_exports
@@ -53,7 +54,11 @@ INTERP_CACHE = OUTPUT_DIR / "ai_interpretations"
 for d in (UPLOADS, RUNS):
     d.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="Wattson AI API", version=MODEL_VERSION)
+app = FastAPI(title="Wattson AI API", version=MODEL_VERSION,
+              # the public demo exposes no API browser
+              **({"docs_url": None, "redoc_url": None, "openapi_url": None} if demo.ENABLED else {}))
+if demo.ENABLED:
+    app.middleware("http")(demo.middleware)
 app.add_middleware(CORSMiddleware,
                    allow_origins=os.environ.get("ENERGENIUS_CORS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173").split(","),
                    allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["*"])
@@ -1049,6 +1054,33 @@ async def ai_diagnostics(n: int = Query(20, ge=1, le=200)):
     return {"entries": [json.loads(x) for x in reversed(lines) if x.strip()]}
 
 
+async def _heartbeat(agen, every: float = 10.0):
+    """Re-yield a stream, adding a {"type":"ping"} line whenever the model is silent for `every` seconds,
+    so proxies between the browser and this API (Vercel rewrite, Cloudflare tunnel) never see an idle connection."""
+    it = agen.__aiter__()
+    nxt = asyncio.ensure_future(it.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({nxt}, timeout=every)
+            if not done:
+                yield '{"type": "ping"}' + chr(10)
+                continue
+            try:
+                item = nxt.result()
+            except StopAsyncIteration:
+                return
+            yield item
+            nxt = asyncio.ensure_future(it.__anext__())
+    finally:
+        if not nxt.done():
+            nxt.cancel()
+            try:
+                await nxt
+            except BaseException:  # noqa: BLE001
+                pass
+        await agen.aclose()
+
+
 @app.post("/api/ai/chat/stream")
 async def ai_chat_stream(body: ChatIn):
     """Streams the assistant's answer as NDJSON. The model first states its own routing decision (intent + which
@@ -1166,7 +1198,8 @@ async def ai_chat_stream(body: ChatIn):
             _chat_log(log)
             raise
 
-    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(_heartbeat(events()), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 def finding_facts(r: dict, e: dict) -> dict:
