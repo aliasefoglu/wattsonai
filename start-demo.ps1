@@ -40,7 +40,12 @@ $keepTunnel = $false
 if (-not $NewTunnel -and (Test-Path $tunnelFile) -and (Test-Path (Join-Path $run 'cloudflared.pid'))) {
   $cfPid = [int](Get-Content (Join-Path $run 'cloudflared.pid'))
   $cfp = Get-Process -Id $cfPid -ErrorAction SilentlyContinue
-  if ($cfp -and $cfp.ProcessName -eq 'cloudflared') { $keepTunnel = $true; $tunnel = (Get-Content $tunnelFile -Raw).Trim() }
+  if ($cfp -and $cfp.ProcessName -eq 'cloudflared') {
+    $tunnel = (Get-Content $tunnelFile -Raw).Trim()
+    # the process can outlive its Quick Tunnel ("Tunnel not found"): keep it only if the URL still answers
+    $code = 0; for ($i = 0; $i -lt 3 -and $code -eq 0; $i++) { $code = Get-Status "$tunnel/api/health"; if ($code -eq 0) { Start-Sleep 2 } }
+    if ($code -ne 0) { $keepTunnel = $true } else { Warn "Kohne tunnel artiq islemir ($tunnel); yenisi acilir." }
+  }
 }
 
 # ---------------------------------------------------------------- 3. stop only the previous DEMO services
