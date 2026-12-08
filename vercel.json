@@ -3,7 +3,7 @@
     "rewrites":  [
                      {
                          "source":  "/api/:path*",
-                         "destination":  "https://bay-right-same-pediatric.trycloudflare.com/api/:path*"
+                         "destination":  "https://preventing-beings-tuner-beast.trycloudflare.com/api/:path*"
                      },
                      {
                          "source":  "/((?!api/).*)",
