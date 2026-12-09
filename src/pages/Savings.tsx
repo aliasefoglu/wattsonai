@@ -6,7 +6,7 @@ import {
 import '@fontsource-variable/hanken-grotesk'
 import { api } from '../lib/api'
 import type { Intervention, SavingsItem, SavingsResult, SavingsSettings } from '../lib/types'
-import { useApp, setPageState } from '../state/store'
+import { useApp, setPageState, setTariff as setGlobalTariff, tariffValue } from '../state/store'
 import { NeedsAnalysis } from '../components/ui'
 import { kwh, num, pct } from '../lib/format'
 import { Dialog } from '../components/ds'
@@ -252,7 +252,7 @@ function ScenarioBars({ res, scenario, onPick }: { res: SavingsResult; scenario:
 
 function SavingsInner() {
   const a = useApp((s) => s.analysis)!
-  const defaults = useMemo<SavingsSettings>(() => ({ ...a.savings.settings, recovery_overrides: {}, implementation_cost_azn: {}, tariff_azn_per_kwh: null }), [a.analysis_id])
+  const defaults = useMemo<SavingsSettings>(() => ({ ...a.savings.settings, recovery_overrides: {}, implementation_cost_azn: {}, tariff_azn_per_kwh: tariffValue() }), [a.analysis_id])
   const [st, setSt] = useState<SavingsSettings>(defaults)
   const [res, setRes] = useState<SavingsResult>(a.savings)
   const [busy, setBusy] = useState(false)
@@ -261,15 +261,15 @@ function SavingsInner() {
   const [err, setErr] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   // text inputs are kept as typed; only valid positive values reach the calculation
-  const [tariffText, setTariffText] = useState('')
+  const [tariffText, setTariffText] = useState(() => String(tariffValue()))
   const [efText, setEfText] = useState(defaults.emission_factor_kg_per_kwh != null ? String(defaults.emission_factor_kg_per_kwh) : '')
   const [efSource, setEfSource] = useState('')
   const [costText, setCostText] = useState<Record<string, string>>({})
   const timer = useRef<number | undefined>(undefined)
 
   const resetAll = () => {
-    setSt(defaults)
-    setTariffText('')
+    setSt({ ...defaults, tariff_azn_per_kwh: tariffValue() })
+    setTariffText(String(tariffValue()))
     setEfText(defaults.emission_factor_kg_per_kwh != null ? String(defaults.emission_factor_kg_per_kwh) : '')
     setCostText({})
   }
@@ -297,10 +297,14 @@ function SavingsInner() {
     setPageState({ page: 'savings', scenario, tariff: st.tariff_azn_per_kwh, total_annual_kwh: Math.round(sc.total_annual_kwh), recovery_overrides: st.recovery_overrides })
   }, [scenario, st, sc.total_annual_kwh])
 
+  const tariffTimer = useRef<number | undefined>(undefined)
   const setTariff = (v: string) => {
     setTariffText(v)
     const x = parsePositive(v)
     setSt((s) => (s.tariff_azn_per_kwh === x ? s : { ...s, tariff_azn_per_kwh: x }))
+    // one tariff everywhere: a valid value here becomes the selected tariff of the whole app
+    window.clearTimeout(tariffTimer.current)
+    if (x != null && x <= 10) tariffTimer.current = window.setTimeout(() => void setGlobalTariff(x).catch(() => null), 600)
   }
   const setEf = (v: string) => {
     setEfText(v)
@@ -446,7 +450,7 @@ function SavingsInner() {
                 <div className="num mt-3 text-[28px] font-semibold tracking-[-0.6px] text-brand">
                   {num(sc.total_annual_azn)} <span className="text-[14px] font-normal text-body">AZN/il</span>
                 </div>
-                <p className="num mt-1 text-[13px] text-muted">Tarif: {num(st.tariff_azn_per_kwh, 3)} AZN/kVt·saat (daxil etdiyiniz)</p>
+                <p className="num mt-1 text-[13px] text-muted">Tarif: {num(st.tariff_azn_per_kwh, 3)} AZN/kVt·saat (vahid tarif — Tənzimləmələr)</p>
                 {paybacks.length > 0 && (
                   <ul className="mt-3 space-y-1.5 border-t border-border pt-3 text-[13px]">
                     {paybacks.map((i) => {

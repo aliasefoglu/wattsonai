@@ -275,7 +275,9 @@ function tick() {
   const now = performance.now()
   const realS = Math.min(1, (now - last) / 1000)
   last = now
+  const before = twin.t
   advanceSampled((realS * state.speed) / 60)
+  watchCrossings(before, twin.t)
   decisions?.evaluate()
   decisions?.update()
   bump()
@@ -334,7 +336,9 @@ export function commitControls(o: OverrideMap) {
 
 export function stepMinutes(min: number) {
   if (!twin) return
+  const before = twin.t
   advanceSampled(min)
+  watchCrossings(before, twin.t)
   decisions?.evaluate()
   decisions?.update()
   bump()
@@ -482,3 +486,59 @@ export function roomReservations(roomId: string): (Reservation & { kind: 'user' 
 }
 
 export const MIN_MS = MIN
+
+// ---------------------------------------------------------------- historical replay: modes, anomalies, alerts
+/** Causal detection moments (ms, replay clock) of the official findings; set by the page from the backend. */
+let detections: { eid: string; at: number }[] = []
+let crossHandler: ((eid: string) => void) | null = null
+export function setReplayDetections(list: { eid: string; at: number }[], onCross: (eid: string) => void) {
+  detections = list.slice().sort((a, b) => a.at - b.at)
+  crossHandler = onCross
+}
+/** Called only while the clock moves FORWARD through a replay: an alert fires when the replay reaches the moment the
+ * causal detector would have flagged the finding (not at the anomaly's start). Server-side dedup prevents repeats. */
+function watchCrossings(from: number, to: number) {
+  if (state.scenarioId !== 'replay' || !crossHandler || to <= from) return
+  for (const d of detections) if (d.at > from && d.at <= to) crossHandler(d.eid)
+}
+
+export type LiveMode = 'historical' | 'alternative' | 'demo'
+/** A: replay of measured data unchanged · B: replay with hypothetical interventions · C: synthetic demo scenario. */
+export function liveMode(s: LiveState = state): LiveMode {
+  if (s.scenarioId !== 'replay') return 'demo'
+  const changed = Object.keys(s.controls).length > 0 || Object.keys(s.thermostats).length > 0 || s.auto
+  return changed ? 'alternative' : 'historical'
+}
+
+/** Official findings in chronological order (start of their first affected hour on the replay clock). */
+export function anomalyStarts(): { eid: string; at: number }[] {
+  if (!analysis) return []
+  return analysis.events
+    .filter((e) => e.selected)
+    .map((e) => ({ eid: e.eid, at: Date.parse(e.start.slice(0, 10) + 'T00:00:00Z') + (e.context.hours_of_day?.length ? Math.min(...e.context.hours_of_day) : 9) * HOUR }))
+    .sort((a, b) => a.at - b.at)
+}
+
+export function jumpToAnomaly(dir: 1 | -1) {
+  if (!twin) return
+  const list = anomalyStarts()
+  const t = twin.t
+  const target = dir > 0 ? list.find((x) => x.at > t + MIN) : [...list].reverse().find((x) => x.at < t - MIN)
+  if (target) jumpToFinding(target.eid)
+}
+
+export function jumpDays(n: number) {
+  if (!twin) return
+  jumpTo(twin.t + n * 86400000)
+}
+
+/** Open the replay of the uploaded dataset at an exact moment (deep links: ?at=YYYY-MM-DDTHH:MM). */
+export function openReplayAt(ms: number, finding?: string | null) {
+  if (!model || !replay) return false
+  if (state.scenarioId !== 'replay') {
+    state = { ...state, scenarioId: 'replay', layer: 'energy', viewMode: 'exterior', floor: null, room: null, equipment: null }
+  }
+  if (finding !== undefined) state = { ...state, replayFinding: finding }
+  jumpTo(ms)
+  return true
+}

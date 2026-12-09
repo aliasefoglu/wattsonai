@@ -42,6 +42,9 @@ from .preprocess import clean
 from .presentation import presentation_html, presentation_markdown
 from .savings import SavingsSettings, compute_savings
 from .simulation import ControlSettings, generate_rooms, precondition, snapshot
+from . import alerts as alerts_mod
+from . import tariff as tariff_mod
+from .replay import causal_detection
 
 MAX_UPLOAD_MB = int(os.environ.get("ENERGENIUS_MAX_UPLOAD_MB", "30"))
 ALLOWED_EXT = {".xlsx", ".xls", ".xlsm", ".csv", ".txt", ".tsv"}
@@ -60,6 +63,9 @@ if demo.ENABLED:
     AUDIT_FILE = demo.Scoped(DATA_DIR, "audit_log.jsonl", False)
     STAGING = demo.Scoped(OUTPUT_DIR, "runs/.staging", True)
 INTERP_CACHE = OUTPUT_DIR / "ai_interpretations"
+# per-workspace settings and notification history (the visitor's own folder on the public demo)
+WS_DIR = demo.Scoped(DATA_DIR, "settings", True) if demo.ENABLED else DATA_DIR
+ALERTS_FILE = demo.Scoped(DATA_DIR, "alerts.json", False) if demo.ENABLED else DATA_DIR / "alerts.json"
 for d in (UPLOADS, RUNS):
     d.mkdir(parents=True, exist_ok=True)
 
@@ -566,7 +572,39 @@ def _summary(r: dict) -> dict:
             "dataset_period", "building_configuration", "preprocessing_summary", "quality_issues", "transformations", "schema", "kpis",
             "monthly", "events", "savings", "equipment", "equipment_check", "baselines", "series_info", "validation_metadata",
             "timings_s", "limitations", "model_parameters", "software", "contamination_log", "forecast")
-    return {k: r.get(k) for k in keys}
+    out = {k: r.get(k) for k in keys}
+    return priced(out)
+
+
+def current_tariff() -> float:
+    return tariff_mod.get(Path(os.fspath(WS_DIR)))["azn_per_kwh"]
+
+
+def priced(out: dict) -> dict:
+    """Money fields of a result re-priced with the ONE selected tariff (kWh values are never touched).
+    An analysis that was run with an explicit tariff keeps it only if it equals the selected one."""
+    import copy
+    t = current_tariff()
+    sv = out.get("savings")
+    if not sv:
+        return out
+    sv = copy.deepcopy(sv)
+    sv["tariff_azn_per_kwh"] = t
+    sv["tariff_status"] = "Vahid tarif (Tənzimləmələr)"
+    for sc in sv.get("scenarios", {}).values():
+        for it in sc.get("items", []):
+            it["annual_azn"] = it["annual_kwh"] * t
+            cost = it.get("implementation_cost_azn")
+            it["payback_years"] = (cost / it["annual_azn"]) if (cost is not None and it["annual_azn"]) else None
+        sc["total_annual_azn"] = sc["total_annual_kwh"] * t
+    out = {**out, "savings": sv}
+    if out.get("kpis"):
+        k = dict(out["kpis"])
+        if k.get("annual_savings_kwh_base") is not None:
+            k["annual_savings_azn_base"] = k["annual_savings_kwh_base"] * t
+        k["tariff_azn_per_kwh"] = t
+        out["kpis"] = k
+    return out
 
 
 @app.post("/api/analysis/{analysis_id}/activate")
@@ -739,6 +777,8 @@ async def savings_compute(body: SavingsIn):
     f["has_occupancy"] = ts["occupancy"] is not None
     f["energy_kwh"] = f.energy_kwh.astype(float)
     f["occupancy"] = f.occupancy.astype(float)
+    if body.settings.tariff_azn_per_kwh is None:          # one tariff everywhere
+        body.settings.tariff_azn_per_kwh = current_tariff()
     return compute_savings(r["events"], f, pd.Series(ts["expected"], dtype=float), body.settings, rows, r.get("equipment"))
 
 
@@ -999,6 +1039,7 @@ async def ai_config(body: AIConfigIn):
 @app.post("/api/ai/chat")
 async def ai_chat(body: ChatIn):
     r = active_result()
+    r = priced(r) if r else r
     q = str(body.messages[-1].get("content", ""))[:2000]
     direct = _direct_answer(q, r)
     if direct:
@@ -1014,6 +1055,43 @@ async def ai_chat(body: ChatIn):
                 "health": await gateway.health(force=True), "analysis_id": r["analysis_id"] if r else None}
 
 
+_Q_ALERT = re.compile(r"(xəbərdarlıq|bildiriş|e-?poçt|email|e-mail|məktub)", re.I)
+_Q_TARIFF = re.compile(r"\btarif", re.I)
+_Q_ENG = re.compile(r"mühəndislik (analiz|model)", re.I)
+
+
+def _system_answer(q: str, r: dict | None) -> str | None:
+    """Deterministic answers about the app's own state (alerts, tariff, engineering model) — never from the LLM."""
+    ql = q.lower()
+    if _Q_ALERT.search(ql) and any(w in ql for w in ("son", "nə vaxt", "neçə", "göndər", "hansı")):
+        last = alerts_mod.last_delivery()
+        items = _alert_store().all()
+        unread = sum(1 for a in items if not a.get("read"))
+        sent_txt = (f"Son e-poçt bildirişi {last['at'].replace('T', ' ')[:16]} (UTC) tarixində göndərilib ({last.get('source')})."
+                    if last else "Hələ heç bir e-poçt bildirişi göndərilməyib.")
+        cfg = "konfiqurasiya edilib" if alerts_mod.configured() else "konfiqurasiya edilməyib (SMTP məlumatları yoxdur)"
+        latest = max(items, key=lambda a: a.get("createdAt", ""), default=None)
+        lt = (f" Ən son bildiriş: «{latest['title']}» — {latest['sourceLabel']}, hadisə tarixi {latest['eventStartAt'][:10]}."
+              if latest else "")
+        return f"{sent_txt} E-poçt kanalı {cfg}. Bildiriş mərkəzində {len(items)} bildiriş var, {unread} oxunmayıb.{lt}"
+    if _Q_TARIFF.search(ql) and not any(w in ql for w in ("israf", "qənaət")):
+        t = tariff_mod.get(Path(os.fspath(WS_DIR)))
+        return (f"Seçilmiş elektrik tarifi {t['azn_per_kwh']:.3f} AZN/kVt·saat ({t['qepik_per_kwh']:g} qəpik). Kateqoriya: {t['category']}. "
+                f"Status: {t['status']}. Bütün maliyyə göstəriciləri bu tariflə hesablanır; tarifi Tənzimləmələrdən dəyişmək olar.")
+    if _Q_ENG.search(ql) and r:
+        p = RUNS / r["analysis_id"] / "engineering" / "result.json"
+        if not p.exists():
+            return ("Mühəndislik analizi (müstəqil change-point modeli) bu dataset üçün hələ icra olunmayıb. "
+                    "Analitika → Mühəndislik analizi səhifəsindən başladın.")
+        e = eng.reprice(json.loads(p.read_text(encoding="utf-8")), current_tariff())
+        t = e["totals"]
+        c = e.get("comparison") or {}
+        return (f"Müstəqil mühəndislik modeli: {t['official']} rəsmi tapıntı, israf {t['waste_kwh']:,.0f} kVt·saat ({t['waste_pct']:.2f}%), "
+                f"qənaət {t['savings_kwh']:,.0f} kVt·saat ≈ {t['savings_azn']:,.2f} AZN. Wattson AI əsas modeli isə {c.get('wattson_findings', '—')} tapıntı, "
+                f"{c.get('wattson_excess_kwh', 0):,.0f} kVt·saat artıq istehlak göstərir. Bunlar iki ayrı metodologiyadır və bir-birinə uyğunlaşdırılmır.").replace(",", " ")
+    return None
+
+
 def _direct_answer(q: str, r: dict | None) -> dict | None:
     """Deterministic chat answers: allowlisted Wattson Live commands and numerical questions about the active
     analysis (computed from the full hourly series). None when the question needs the language model."""
@@ -1021,6 +1099,9 @@ def _direct_answer(q: str, r: dict | None) -> dict | None:
         floors = building_config().floors
     except Exception:  # noqa: BLE001 - a broken config must not break the chat
         floors = None
+    sys_ans = _system_answer(q, r)
+    if sys_ans:
+        return {"source": "analytics", "intent": "system", "answer": analytics_qa.ai_answer_dict(sys_ans, []), "action": None}
     cmd = live_commands.parse(q, floors)
     qa = analytics_qa.answer(q, r, _series_for(r)) if (cmd is None or cmd.get("finding")) else None
     if cmd is None and qa is None:
@@ -1152,6 +1233,7 @@ async def ai_chat_stream(body: ChatIn):
     {"type":"done"} event carrying the fact-checked answer (unknown evidence IDs dropped, ID/date mix-ups corrected
     or flagged, numbers not traceable to the analysis flagged)."""
     r = active_result()
+    r = priced(r) if r else r
     q = str(body.messages[-1].get("content", ""))[:2000]
     aid = r["analysis_id"] if r else None
     acts = smalltalk.classify(q)
@@ -1283,7 +1365,7 @@ def finding_facts(r: dict, e: dict) -> dict:
     from .ai.context import _event_brief
     s = r["savings"]
     iv = next((i for i in s.get("interventions", []) if e["eid"] in i.get("events", [])), None)
-    tariff = s.get("tariff_azn_per_kwh")
+    tariff = current_tariff()
     out: dict[str, Any] = {"tapıntı": _event_brief(e), "metodlar": e.get("methods"),
                            "etibar_qeydi": "Etibar 0–1 evristik göstəricidir (statistik güc, metod razılığı, miqyas, müddət), ehtimal deyil."}
     if e["selected"] and iv:
@@ -1294,7 +1376,7 @@ def finding_facts(r: dict, e: dict) -> dict:
                 continue
             kwh = round(max(e["excess_kwh"], 0) * it["recovery"], 0)
             scen[sc["label"]] = {"bərpa_əmsalı": round(it["recovery"], 3), "potensial_qənaət_kVt_saat": kwh,
-                                 "potensial_qənaət_AZN": round(kwh * tariff, 0) if tariff else None}
+                                 "potensial_qənaət_AZN": tariff_mod.round_money(kwh * tariff) if tariff else None}
         out["təyin_olunmuş_tədbir"] = {"ad": iv["name"], "çətinlik": iv["difficulty"], "komfort": iv["comfort"],
                                       "ssenarilər": scen, "mənbə": "Model tərəfindən hesablanıb (fərziyyə əmsalları)"}
     out["tarif"] = tariff if tariff else "Məlumat daxil edilməyib — maliyyə təsiri hesablanmır"
@@ -1421,7 +1503,7 @@ async def export_official(analysis_id: str, include: str | None = None, exclude:
 
 @app.get("/api/export/{analysis_id}/{fmt}")
 async def export_file(analysis_id: str, fmt: str, include: str | None = None, exclude: str | None = None):
-    r = load_result(analysis_id)
+    r = priced(load_result(analysis_id))   # exports use the selected tariff, like every page
     out = RUNS / r["analysis_id"] / "export"
     paths = write_exports(r, out, include_ids=_ids(include), exclude_ids=_ids(exclude))
     stem = f"WattsonAI_tapintilar_{r['analysis_id']}"
@@ -1463,3 +1545,396 @@ async def export_file(analysis_id: str, fmt: str, include: str | None = None, ex
 async def validation():
     r = active_result()
     return {"synthetic": _synthetic_for(r), "baseline_cv": (r or {}).get("validation_metadata", {}).get("baseline_cv")}
+
+
+# ------------------------------------------------------------------ central tariff
+def _is_admin(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    forwarded = any(request.headers.get(h) for h in ("x-forwarded-for", "x-real-ip", "cf-connecting-ip"))
+    local = host in ("127.0.0.1", "::1", "localhost", "testclient") and not forwarded
+    return alerts_mod.is_admin(request.headers.get("x-wattson-admin"), local_request=local, public_demo=demo.ENABLED)
+
+
+def _require_admin(request: Request) -> None:
+    if not _is_admin(request):
+        raise HTTPException(403, "Bu əməliyyat yalnız administrator üçündür.")
+
+
+@app.get("/api/settings/tariff")
+async def get_tariff():
+    return tariff_mod.get(Path(os.fspath(WS_DIR)))
+
+
+@app.put("/api/settings/tariff")
+async def put_tariff(body: tariff_mod.TariffIn):
+    return tariff_mod.put(Path(os.fspath(WS_DIR)), body)
+
+
+@app.delete("/api/settings/tariff")
+async def reset_tariff():
+    return tariff_mod.reset(Path(os.fspath(WS_DIR)))
+
+
+# ------------------------------------------------------------------ Wattson Alert
+def _alert_store() -> alerts_mod.Store:
+    return alerts_mod.Store(ALERTS_FILE)
+
+
+def _event_hours(e: dict) -> str | None:
+    hs = e.get("context", {}).get("hours_of_day") or []
+    if not hs:
+        return None
+    return f"{min(hs):02d}:00–{max(hs) + 1 if max(hs) < 23 else 23:02d}:{'00' if max(hs) < 23 else '59'}"
+
+
+def _event_savings_kwh(r: dict, e: dict) -> float | None:
+    s = r.get("savings") or {}
+    iv = next((i for i in s.get("interventions", []) if e["eid"] in i.get("events", [])), None)
+    if not iv:
+        return None
+    base = s.get("scenarios", {}).get("base", {})
+    it = next((x for x in base.get("items", []) if x["key"] == iv["key"]), None)
+    return max(e["excess_kwh"], 0) * it["recovery"] if it else None
+
+
+def _alert_from_event(r: dict, e: dict, source: str, detection: dict | None = None) -> dict:
+    t = current_tariff()
+    hyp = e.get("hypothesis") or {}
+    name = (r.get("building_configuration") or {}).get("name")
+    period = e["start"][:10] + ("" if e["end"][:10] == e["start"][:10] else f" — {e['end'][:10]}")
+    title = f"{e['daypart'].capitalize()}: {period} dövründə gözləniləndən {round((e.get('rel_excess') or 0) * 100)}% çox istehlak"
+    desc = e.get("evidence_short") or ""
+    det_at = detection.get("detected_at") if detection else None
+    return alerts_mod.new_alert(
+        source=source, severity=alerts_mod.severity_of(e["excess_kwh"], e.get("confidence"), e.get("rel_excess")),
+        title=title, description=desc, dataset_id=r.get("dataset_id"), analysis_id=r["analysis_id"], finding_id=e["eid"],
+        event_start=e["start"][:10] + "T" + (_event_hours(e) or "00:00")[:5] + ":00", event_end=e["end"][:10],
+        detected_at=det_at, detection_method=(detection or {}).get("method") or "retrospective",
+        excess_kwh=float(e["excess_kwh"]), savings_kwh=_event_savings_kwh(r, e), tariff=t,
+        cause=hyp.get("cause"), recommendation=hyp.get("prevention") or hyp.get("confirmation"),
+        confidence=e.get("confidence"), hours=_event_hours(e), building=name, evidence_ids=[e["eid"]],
+        dedup_extra="" if source == "historical_analysis" else "replay")
+
+
+@app.get("/api/alerts")
+async def alerts_list(request: Request):
+    items = sorted(_alert_store().all(), key=lambda a: a.get("createdAt", ""), reverse=True)
+    s = alerts_mod.get_settings()
+    last = alerts_mod.last_delivery()
+    return {"alerts": items[:200], "unread": sum(1 for a in items if not a.get("read")),
+            "email": {"configured": alerts_mod.configured(), "enabled": s.email_enabled, "last_sent_at": last.get("at") if last else None},
+            "admin": _is_admin(request)}
+
+
+@app.post("/api/alerts/{alert_id}/read")
+async def alerts_read(alert_id: str):
+    if not re.fullmatch(r"AL-[A-F0-9]{12}", alert_id):
+        raise HTTPException(400, "Yanlış identifikator.")
+    return {"updated": _alert_store().mark_read(alert_id)}
+
+
+@app.post("/api/alerts/read-all")
+async def alerts_read_all():
+    return {"updated": _alert_store().mark_read(None)}
+
+
+class HistoricalAlertsIn(BaseModel):
+    analysis_id: str
+    notify: bool = True
+
+
+@app.post("/api/alerts/historical")
+async def alerts_historical(body: HistoricalAlertsIn, request: Request):
+    """One alert per OFFICIAL finding of the active analysis (deduplicated: running it again creates nothing new).
+    E-mail: one consolidated summary (default) or individual e-mails, only for the administrator."""
+    r = active_result()
+    if not r or r["analysis_id"] != _safe_id(body.analysis_id):
+        raise HTTPException(409, "Bu analiz aktiv deyil.")
+    st = _alert_store()
+    created = []
+    for e in sorted([e for e in r["events"] if e.get("selected")], key=lambda e: e["start"]):
+        a, new = st.upsert(_alert_from_event(r, e, "historical_analysis"))
+        if new:
+            created.append(a)
+    admin = _is_admin(request)
+    sid = demo.SESSION.get() if demo.ENABLED else None
+    s = alerts_mod.get_settings()
+    meaningful = [a for a in created if alerts_mod.SEV_RANK[a["severity"]] >= alerts_mod.SEV_RANK[s.min_severity]]
+    email = None
+    if body.notify and created:
+        if s.historical_mode == "individual":
+            for a in meaningful[:5]:
+                alerts_mod.dispatch(st, a, admin=admin, session=sid)
+            email = "individual"
+        else:
+            # summary: one record carries the delivery status of the consolidated e-mail
+            summ = alerts_mod.new_alert(
+                source="historical_analysis", severity=max((a["severity"] for a in created), key=lambda x: alerts_mod.SEV_RANK[x]),
+                title=f"Analiz xülasəsi: {len(created)} rəsmi tapıntı", description=f"Dataset: {r.get('dataset_name')}",
+                dataset_id=r.get("dataset_id"), analysis_id=r["analysis_id"], finding_id=None,
+                event_start=r["dataset_period"]["start"][:10] + "T00:00:00", event_end=r["dataset_period"]["end"][:10],
+                excess_kwh=sum(a["excessEnergyKwh"] or 0 for a in created), tariff=current_tariff(),
+                building=(r.get("building_configuration") or {}).get("name"), dedup_extra="summary")
+            summ["read"] = True
+            summ, new = st.upsert(summ)
+            if new:
+                why = alerts_mod.gate(summ, s, admin=admin)
+                if why == "not_configured":
+                    st.update(summ["id"], deliveryStatus="not_configured", deliveryNote="E-poçt konfiqurasiya edilməyib.")
+                elif why:
+                    st.update(summ["id"], deliveryStatus="suppressed", deliveryNote=why)
+                else:
+                    top = max(created, key=lambda a: a["excessEnergyKwh"] or 0)
+                    tok = alerts_mod.make_link(sid, r["analysis_id"], top["findingId"], top["eventStartAt"], summ["id"])
+                    subj, h, t = alerts_mod.render_summary(created, r, current_tariff(), f"{alerts_mod.email_config()['public_url']}/live?alert={tok}")
+                    alerts_mod.deliver_async(st, summ, subj, h, t)
+            email = "summary"
+        for a in created:
+            if a["deliveryStatus"] == "pending" and email == "summary":
+                st.update(a["id"], deliveryStatus="suppressed", deliveryNote="Xülasə e-poçtuna daxil edilib.")
+    return {"created": len(created), "total_official": sum(1 for e in r["events"] if e.get("selected")), "email_mode": email}
+
+
+class ReplayAlertIn(BaseModel):
+    analysis_id: str
+    finding_id: str
+    sim_time: str | None = Field(None, max_length=25)
+
+
+def _causal_for(r: dict, e: dict) -> dict:
+    p = RUNS / r["analysis_id"] / "causal.json"
+    cache = _read_json(p, {})
+    if e["eid"] in cache:
+        return cache[e["eid"]]
+    ts = json.loads((RUNS / r["analysis_id"] / "timeseries.json").read_text())
+    det = causal_detection(ts, e)
+    cache[e["eid"]] = det
+    try:
+        p.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return det
+
+
+@app.get("/api/replay/{analysis_id}/detections")
+async def replay_detections(analysis_id: str):
+    """Causal (no look-ahead) detection moment of every official finding, for the historical replay."""
+    r = load_result(analysis_id)
+    out = {}
+    for e in r["events"]:
+        if e.get("selected"):
+            d = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, _causal_for, r, e)
+            out[e["eid"]] = {k: v for k, v in d.items() if k != "trace"} | {"start": e["start"], "end": e["end"]}
+    return {"analysis_id": r["analysis_id"], "detections": out,
+            "method": "Kauzal detektor: hər gün yalnız əvvəlki 56 gündəki oxşar (eyni gün tipi, yaxın temperatur) günlərlə müqayisə olunur."}
+
+
+@app.post("/api/alerts/replay")
+async def alerts_replay(body: ReplayAlertIn, request: Request):
+    """Historical replay reached a finding: a SIMULATION notification. Values come from the server-side finding, never
+    from the client; the detection moment is the causal one (or labelled retrospective)."""
+    r = active_result()
+    if not r or r["analysis_id"] != _safe_id(body.analysis_id):
+        raise HTTPException(409, "Bu analiz aktiv deyil.")
+    e = next((x for x in r["events"] if x["eid"] == body.finding_id and x.get("selected")), None)
+    if e is None:
+        raise HTTPException(404, "Rəsmi tapıntı tapılmadı.")
+    det = await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, _causal_for, r, e)
+    a = _alert_from_event(r, e, "historical_replay", det)
+    if not det.get("detected"):
+        a["detectionMethod"] = "retrospective"
+        a["detectedAt"] = None
+        a["description"] = (a["description"] + " Qeyd: kauzal detektor bu tapıntını dövr ərzində aşkarlaya bilmədi — retrospektiv analiz nəticəsidir.").strip()
+    st = _alert_store()
+    a, new = st.upsert(a)
+    if new:
+        a = alerts_mod.dispatch(st, a, admin=_is_admin(request), session=demo.SESSION.get() if demo.ENABLED else None) or a
+    return {"alert": a, "created": new, "detection": {k: v for k, v in det.items() if k != "trace"}}
+
+
+SYN_SCENARIOS = {
+    "holiday": ("Bayram günü boş binada avadanlıq iş rejimində qalıb", "Təqvimə bağlı 'boş bina' rejimini tətbiq edin."),
+    "chiller": ("Çillerin səmərəliliyi azalıb (modelləşdirilmiş COP düşüşü)", "Çillerin texniki xidmətini planlaşdırın, COP-u izləyin."),
+    "afterhours": ("İş saatlarından sonra lazımsız istehlak", "İnsan sayına əsaslanan söndürmə qaydasını tətbiq edin."),
+    "conflict": ("İsitmə və soyutma eyni vaxtda işləyir", "Deadband və keçid kilidini (interlock) aktivləşdirin."),
+    "meeting": ("Boş iclas otağı kondisioner edilir", "Rezervasiyaya əsaslanan hazırlıq və boş otaq rejimi tətbiq edin."),
+    "policy": ("Simulyasiyada qayda pozuntusu aşkarlandı", "Təklif olunan qorunma siyasətini simulyasiyada tətbiq edin."),
+}
+
+
+class SimAlertIn(BaseModel):
+    scenario: str = Field(..., max_length=20)
+    sim_time: str = Field(..., max_length=25)
+    excess_kwh: float | None = Field(None, ge=0, le=100000)
+    room_ids: list[str] = Field(default_factory=list, max_length=20)
+    equipment_ids: list[str] = Field(default_factory=list, max_length=20)
+    detail: str | None = Field(None, max_length=300)
+
+
+@app.post("/api/alerts/simulation")
+async def alerts_simulation(body: SimAlertIn, request: Request):
+    """A clearly labelled SYNTHETIC simulation alert (demo scenario or policy violation in Wattson Live)."""
+    if body.scenario not in SYN_SCENARIOS:
+        raise HTTPException(400, "Naməlum ssenari.")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?", body.sim_time):
+        raise HTTPException(400, "Yanlış simulyasiya vaxtı.")
+    ok_id = re.compile(r"[A-Za-z0-9_\-:.]{1,40}")
+    if not all(ok_id.fullmatch(x) for x in body.room_ids + body.equipment_ids):
+        raise HTTPException(400, "Yanlış otaq və ya avadanlıq identifikatoru.")
+    title, rec = SYN_SCENARIOS[body.scenario]
+    a = alerts_mod.new_alert(
+        source="synthetic_simulation", severity="warning", title=title,
+        description=(body.detail or "Nümunə simulyasiya ssenarisi — real ölçmə deyil."),
+        dataset_id=None, analysis_id=None, finding_id=None, event_start=body.sim_time[:16] + ":00", detected_at=body.sim_time[:16] + ":00",
+        detection_method="simulation", excess_kwh=body.excess_kwh, tariff=current_tariff(), recommendation=rec,
+        room_ids=body.room_ids, equipment_ids=body.equipment_ids, scenario=body.scenario,
+        location_note="Təmsili (modelləşdirilmiş) yer — virtual binada nümunə otaq/avadanlıq.",
+        building=building_config().name, dedup_extra=f"{body.scenario}|{body.sim_time[:13]}")
+    st = _alert_store()
+    a, new = st.upsert(a)
+    if new:
+        a = alerts_mod.dispatch(st, a, admin=_is_admin(request), session=demo.SESSION.get() if demo.ENABLED else None) or a
+    return {"alert": a, "created": new}
+
+
+@app.get("/api/alerts/settings")
+async def alerts_settings_get(request: Request):
+    admin = _is_admin(request)
+    c = alerts_mod.email_config()
+    last = alerts_mod.last_delivery()
+    h, d = alerts_mod.recent_counts()
+    out = {"settings": alerts_mod.get_settings().model_dump(), "admin": admin, "admin_configured": bool(alerts_mod.admin_token()) or not demo.ENABLED,
+           "email": {"configured": alerts_mod.configured(), "recipient_masked": alerts_mod.mask_email(c["recipient"]),
+                     "last_sent_at": last.get("at") if last else None, "sent_last_hour": h, "sent_last_day": d,
+                     "transport": "SMTP (pulsuz, öz hesabınız)"},
+           "live_telemetry_available": False}
+    if admin:
+        out["email"].update({"recipient": c["recipient"], "host": c["host"], "port": c["port"], "username_set": bool(c["username"]),
+                             "password_set": c["password_set"], "enabled_env": c["enabled_env"]})
+    return out
+
+
+@app.put("/api/alerts/settings")
+async def alerts_settings_put(body: alerts_mod.AlertSettings, request: Request):
+    _require_admin(request)
+    return alerts_mod.put_settings(body).model_dump()
+
+
+@app.post("/api/alerts/test-email")
+async def alerts_test_email(request: Request):
+    """Administrator only: sends ONE test e-mail to the configured recipient (never to an address from the request)."""
+    _require_admin(request)
+    if not alerts_mod.configured():
+        raise HTTPException(409, "E-poçt konfiqurasiya edilməyib: WATTSON_EMAIL_* dəyişənlərini təyin edin.")
+    h, d = alerts_mod.recent_counts()
+    s = alerts_mod.get_settings()
+    if h >= s.max_per_hour or d >= s.max_per_day:
+        raise HTTPException(429, "E-poçt limiti dolub.")
+    a = alerts_mod.new_alert(source="synthetic_simulation", severity="info", title="Test bildirişi: e-poçt kanalı işləyir",
+                             description="Bu, Wattson AI bildiriş sisteminin test məktubudur.", dataset_id=None, analysis_id=None,
+                             finding_id=None, event_start=datetime.now().strftime("%Y-%m-%dT%H:%M:00"), tariff=current_tariff(),
+                             recommendation="Heç bir tədbir tələb olunmur.", location_note="Test", dedup_extra=uuid.uuid4().hex)
+    st = _alert_store()
+    st.upsert(a)
+    h_, t_ = alerts_mod.render(a, f"{alerts_mod.email_config()['public_url']}/live", None)
+    result: dict = {}
+    await asyncio.get_running_loop().run_in_executor(None, lambda: alerts_mod.deliver_async(st, a, "Wattson AI | Test bildirişi", h_, t_, on_done=result.update, sync=True))
+    if result.get("status") != "sent":
+        raise HTTPException(502, f"Göndərilmədi: {result.get('error')}")
+    return {"status": "sent", "to": alerts_mod.mask_email(alerts_mod.email_config()["recipient"])}
+
+
+@app.get("/api/alerts/link/{token}")
+async def alerts_link(token: str):
+    """Opens an e-mail deep link: returns the finding/date it points to. On the public demo it also re-opens the
+    workspace that owns that (private) analysis — the token is random, single-purpose and expires after 14 days."""
+    v = alerts_mod.resolve_link(token)
+    if not v:
+        raise HTTPException(404, "Keçid etibarsızdır və ya vaxtı bitib.")
+    resp = JSONResponse({"analysis_id": v.get("analysis_id"), "finding_id": v.get("finding_id"), "at": v.get("at"), "alert_id": v.get("alert")})
+    if demo.ENABLED and v.get("session"):
+        resp.set_cookie(demo.COOKIE, v["session"], max_age=demo.WORKSPACE_S, httponly=True, samesite="lax", path="/", secure=True)
+    return resp
+
+
+# ------------------------------------------------------------------ independent engineering analysis
+from .engineering import service as eng   # noqa: E402
+from .engineering.references import REFERENCES as ENG_REFS, DEFAULT_ASSUMPTIONS as ENG_ASSUMPTIONS   # noqa: E402
+
+_eng_jobs: dict[str, dict] = {}       # real result path -> status
+_eng_lock = threading.Lock()
+
+
+def _eng_dir(aid: str) -> Path:
+    return RUNS / _safe_id(aid) / "engineering"
+
+
+def _eng_work(aid: str, res_dir: Path, ts_path: Path, building: dict, tariff: float, events: list[dict], key: str) -> None:
+    try:
+        ts = json.loads(ts_path.read_text())
+        res, _ = eng.analyse(ts, building, tariff, events)
+        res["analysis_id"] = aid
+        res_dir.mkdir(parents=True, exist_ok=True)
+        tmp = res_dir / "result.tmp"
+        tmp.write_text(json.dumps(res, ensure_ascii=False, default=float), encoding="utf-8")
+        os.replace(tmp, res_dir / "result.json")
+        _eng_jobs[key] = {"status": "done"}
+    except Exception as e:  # noqa: BLE001
+        _eng_jobs[key] = {"status": "error", "error": str(e)[:300]}
+
+
+class EngRunIn(BaseModel):
+    analysis_id: str
+
+
+@app.post("/api/engineering/run")
+async def engineering_run(body: EngRunIn):
+    r = active_result()
+    if not r or r["analysis_id"] != _safe_id(body.analysis_id):
+        raise HTTPException(409, "Bu analiz aktiv deyil.")
+    res_dir = _eng_dir(r["analysis_id"])
+    key = str(Path(os.fspath(res_dir)))
+    with _eng_lock:
+        if _eng_jobs.get(key, {}).get("status") == "running":
+            return {"status": "running"}
+        if any(j.get("status") == "running" for j in _eng_jobs.values()):
+            raise HTTPException(429, "Başqa mühəndislik analizi icra olunur. Bir az sonra yenidən cəhd edin.")
+        _eng_jobs[key] = {"status": "running", "started": time.time()}
+    ts_path = RUNS / r["analysis_id"] / "timeseries.json"
+    threading.Thread(target=_eng_work, args=(r["analysis_id"], Path(os.fspath(res_dir)), Path(os.fspath(ts_path)), r["building_configuration"],
+                                            current_tariff(), r["events"], key), daemon=True).start()
+    return {"status": "running"}
+
+
+@app.get("/api/engineering/references")
+async def engineering_references():
+    return {"references": ENG_REFS, "assumptions": ENG_ASSUMPTIONS}
+
+
+@app.get("/api/engineering/{analysis_id}")
+async def engineering_result(analysis_id: str):
+    r = load_result(analysis_id)
+    res_dir = _eng_dir(r["analysis_id"])
+    key = str(Path(os.fspath(res_dir)))
+    job = _eng_jobs.get(key)
+    p = res_dir / "result.json"
+    if job and job["status"] == "running":
+        return {"status": "running", "elapsed_s": round(time.time() - job.get("started", time.time()))}
+    if p.exists():
+        return {"status": "done", "result": eng.reprice(json.loads(p.read_text(encoding="utf-8")), current_tariff())}
+    if job and job["status"] == "error":
+        return {"status": "error", "error": job["error"]}
+    return {"status": "none"}
+
+
+@app.get("/api/engineering/{analysis_id}/export.xlsx")
+async def engineering_export(analysis_id: str):
+    r = load_result(analysis_id)
+    p = _eng_dir(r["analysis_id"]) / "result.json"
+    if not p.exists():
+        raise HTTPException(404, "Mühəndislik analizi hələ icra olunmayıb.")
+    res = eng.reprice(json.loads(p.read_text(encoding="utf-8")), current_tariff())
+    out = _eng_dir(r["analysis_id"]) / "WattsonAI_muhendislik_analizi.xlsx"
+    await asyncio.get_running_loop().run_in_executor(None, eng.write_excel, Path(os.fspath(out)), res)
+    return FileResponse(out, filename=f"WattsonAI_muhendislik_{r['analysis_id']}.xlsx",
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

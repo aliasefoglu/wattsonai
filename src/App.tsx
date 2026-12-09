@@ -3,7 +3,8 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { AppShell } from './components/layout/AppShell'
 import { ChatWidget } from './components/chat/ChatWidget'
 import { Spinner } from './components/ui'
-import { loadBuilding, refreshActive, refreshAI, useApp } from './state/store'
+import { activateAnalysis, getState, loadBuilding, refreshActive, refreshAI, refreshAlerts, refreshTariff, startAlertPolling, useApp } from './state/store'
+import { alertsApi } from './lib/alertsApi'
 
 const Home = lazy(() => import('./pages/Home'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -18,6 +19,7 @@ const Assistant = lazy(() => import('./pages/Assistant'))
 const Reports = lazy(() => import('./pages/Reports'))
 const Methodology = lazy(() => import('./pages/Methodology'))
 const Settings = lazy(() => import('./pages/Settings'))
+const Engineering = lazy(() => import('./pages/Engineering'))
 
 export default function App() {
   const { pathname } = useLocation()
@@ -48,10 +50,42 @@ export default function App() {
     return () => window.removeEventListener('wattson:live', h)
   }, [navigate])
 
+  // e-mail deep links (?alert=<opaque token>): open the analysis the alert belongs to, then the finding and its moment
+  const { search } = useLocation()
+  useEffect(() => {
+    const tok = new URLSearchParams(search).get('alert')
+    if (!tok) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const l = await alertsApi.link(tok)
+        if (cancelled) return
+        await refreshActive()   // the link may have re-opened the workspace that owns the analysis
+        if (l.analysis_id && getState().analysis?.analysis_id !== l.analysis_id) await activateAnalysis(l.analysis_id).catch(() => null)
+        void refreshAlerts()
+        if (pathname.startsWith('/waste')) navigate(l.finding_id ? `/waste?ev=${encodeURIComponent(l.finding_id)}` : '/waste', { replace: true })
+        else {
+          const q = new URLSearchParams()
+          if (l.finding_id) q.set('finding', l.finding_id)
+          if (l.at) q.set('at', l.at.slice(0, 16))
+          navigate(`/live?${q}`, { replace: true })
+        }
+      } catch {
+        navigate(pathname, { replace: true })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search])
+
   useEffect(() => {
     refreshActive()
     refreshAI()
     loadBuilding()
+    refreshTariff()
+    startAlertPolling()
     const t = window.setInterval(() => {
       refreshAI()
     }, 30000)
@@ -72,6 +106,7 @@ export default function App() {
             <Route path="/analytics" element={<Analytics />} />
             <Route path="/waste" element={<Waste />} />
             <Route path="/forecast" element={<Forecast />} />
+            <Route path="/engineering" element={<Engineering />} />
             <Route path="/live" element={<WattsonLive />} />
             <Route path="/twin" element={<Navigate to="/live" replace />} />
             <Route path="/control" element={<Control />} />

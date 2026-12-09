@@ -185,7 +185,7 @@ async def middleware(request: Request, call_next):
                 _ai_slots.pop(slot, None)
     finally:
         SESSION.reset(token)
-    if new:
+    if new and f"{COOKIE}=" not in resp.headers.get("set-cookie", ""):
         resp.set_cookie(COOKIE, sid, max_age=WORKSPACE_S, httponly=True, secure=_secure(request), samesite="lax", path="/")
     resp.headers.setdefault("Cache-Control", "no-store")
     resp.headers["X-Robots-Tag"] = "noindex"

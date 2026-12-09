@@ -78,13 +78,14 @@ You can include or exclude findings before export (`?exclude=EV-…`). The table
 | `/data` | Upload, schema mapping, quality report, analysis history |
 | `/analytics` | Hourly profiles, heatmaps, work vs non-work days, temperature response, monthly trends |
 | `/waste` | Findings table, evidence panel (measured vs expected, 4 methods, source rows), AI engineering report |
-| `/twin` | Configurable 3D digital twin of the building (measured building totals, simulated room allocation) |
+| `/live` | **Wattson Live** — 3D building, historical replay of the uploaded dataset (mode A), hypothetical interventions (mode B), labelled demo scenarios (mode C), device registry and controls, Wattson Explore walk-through |
+| `/engineering` | **Mühəndislik analizi** — independent engineering model (change-point + per-person reference), its own ≤ 25 findings, references, assumptions, audit, comparison with the Wattson model, separate Excel export |
 | `/control` | Advisory smart-control simulation, pre-conditioning comparison, audit log |
 | `/savings` | Savings scenarios, tariff, recovery factors (no double counting) |
 | `/assistant` | Qənaətçi chat |
 | `/reports` | Submission centre and exports |
 | `/methodology` | Baseline cross-validation, synthetic validation and ablation |
-| `/settings` | Building configuration, AI model and preferences |
+| `/settings` | Building configuration, **electricity tariff**, **notification settings (Bildiriş parametrləri)**, AI model and preferences |
 
 ## 6. Tests
 
@@ -103,3 +104,95 @@ See `docs/METHODOLOGY.md` for the method, the validation results and the limitat
 ## 7. Data and privacy
 
 `data/` and `outputs/` are git-ignored. Uploaded files are stored only under `data/uploads`. The backend listens on 127.0.0.1 only, CORS is limited to the local website, uploads are size- and type-checked, and exported text is protected against spreadsheet formula injection.
+
+## 8. Electricity tariff
+
+One tariff for every money figure (dashboard, savings, findings, alerts, Wattson Live, chat, Excel exports):
+**money = energy (kWh) × tariff (AZN/kWh)**. Default 12.5 qəpik/kWh = **0.125 AZN/kWh**, category *3.2.2 "Digər, o cümlədən
+avtomobillərə elektrik enerjisinin satışını həyata keçirən elektrik doldurma məntəqələri"* (Tarif Şurası, decision of 29.12.2024).
+It is a demonstration default — check which tariff legally applies to the building and its effective period before quoting it.
+Change it in **Tənzimləmələr → Elektrik tarifi** (or on the savings page). A new tariff re-prices only money: measurements,
+detection and kWh savings never change. Totals are summed from unrounded values and rounded half-up to 2 decimals for display
+(`backend/energenius/tariff.py`).
+
+## 9. Independent engineering analysis (Mühəndislik analizi)
+
+`backend/energenius/engineering/` adapts the supplied reference implementation `israf_qenaet.py` as a **separate** methodology;
+the Wattson model is unchanged and the two are never merged or forced to agree.
+
+* Temperature-dependent base load B(T) from empty working-day nights; 5-parameter change-point model (ASHRAE Guideline 14 style);
+  occupancy-normalised per-person reference r(hour, T) (25 % quantile first, then the median of clean days, 6 iterations).
+* Own detection per daypart, own ≤ 25 official findings, savings (90 % for rule-closable waste, fault waste minus the first 5 days).
+* Indicators: occupant sensible/latent heat (73.3 + 58.6 W, shown separately — never double-counted, it is inside the empirical
+  reference), cooling COP 2.96 (EER 10.1), ventilation 2.5 L/s·person + 0.3 L/s·m², energy intensity vs the CIBSE TM46
+  *electricity* benchmark 95 kWh/m²·yr (the 120 kWh/m²·yr fossil benchmark is never added to electricity).
+* Reference registry with editions and verification status (`engineering/references.py`). Values marked *supplied* must be
+  confirmed against a licensed copy of the standard; nothing claims regulatory compliance.
+* **Audit of the supplied code** (fixed): interpolation before chronological sorting, missing occupancy filled with 0, interpolated
+  consumption treated as measured, the same non-work kWh counted twice (year-round finding + episodes), the 25-row cap applied after
+  the aggregates, money rounded to whole AZN per finding before summing, crashes on empty regression subsets. Centred rolling windows
+  (look-ahead) are kept because the method is a retrospective audit — the causal replay detector below is the no-look-ahead counterpart.
+* API: `POST /api/engineering/run`, `GET /api/engineering/<id>`, `GET /api/engineering/<id>/export.xlsx`, `GET /api/engineering/references`.
+  Runs in the background (~1–3 min on a CPU).
+
+## 10. Wattson Alert — notifications and e-mail
+
+Alert sources are never mixed: **Tarixi analiz nəticəsi** (finding of an uploaded past dataset), **Simulyasiya xəbərdarlığı**
+(historical replay or a synthetic demo scenario) and **Canlı monitorinq xəbərdarlığı** (only for real telemetry — none is connected,
+so none is created). Every alert stores dataset id, analysis id, finding id, event start/end, detection time, kWh, AZN (selected tariff),
+cause hypothesis, recommendation and delivery status. Stable dedup keys prevent repeats on refresh, pause/resume or replays.
+
+* **Notification centre:** bell in the top bar (unread count, details, *3D simulyasiyada göstər*, mark as read; polled every 20 s).
+* **Historical replay:** the replay raises its alert when the clock reaches the **causal detection moment** — the first day a detector
+  using only past data (same day type, similar temperature, last 56 days) would have flagged the finding — not the anomaly's start.
+  E-mails show both (estimated start and causal detection). Findings the causal detector cannot see are labelled retrospective.
+* **E-mail (free):** SMTP of an account you authorise, e.g. Gmail with an **App Password** (2-step verification → App passwords).
+  Never the ordinary password. Create a private, git-ignored file `.env.wattson` in the project root:
+  ```env
+  WATTSON_EMAIL_ENABLED=true
+  WATTSON_EMAIL_HOST=smtp.gmail.com
+  WATTSON_EMAIL_PORT=587
+  WATTSON_EMAIL_USERNAME=sender.account@gmail.com
+  WATTSON_EMAIL_APP_PASSWORD=xxxxxxxxxxxxxxxx
+  WATTSON_ALERT_RECIPIENT=aliasefoglu@gmail.com
+  WATTSON_EMAIL_TLS=true
+  WATTSON_EMAIL_COOLDOWN_MINUTES=15
+  WATTSON_ADMIN_TOKEN=<long random string>
+  WATTSON_PUBLIC_URL=https://wattsonai.vercel.app
+  ```
+  Restart the backend, open **Tənzimləmələr → Bildiriş parametrləri**, enter the administrator token (kept only in that browser),
+  enable e-mail and press **Test emaili göndər** once.
+* **Protection:** e-mail is sent only when SMTP is configured, the administrator enabled it, the source and minimum severity allow it,
+  the request carries the administrator token, the per-alert cooldown passed and the global caps (default 6/hour, 20/day) are not
+  reached. The recipient comes only from the server configuration. Public visitors see alerts of their own workspace only and
+  can never send e-mail. Delivery runs in a background thread (3 attempts, back-off); analyses are never blocked.
+* **E-mail links** carry an opaque random token (`/live?alert=…`, 14-day expiry) — no raw dataset ids — that opens the finding at its
+  exact date and hour in Wattson Live.
+
+## 11. Wattson Live modes and historical replay
+
+* **A — Tarixi müşahidə:** replay of the uploaded dataset's measured hourly values (weather, occupancy, work/non-work day, building load)
+  — never replaced by random values; room-level distribution is modelled and labelled.
+* **B — Alternativ idarəetmə simulyasiyası:** the same historical conditions with hypothetical interventions (setpoints, lighting,
+  ventilation, schedules, policies). The measured data is never overwritten.
+* **C — Demo simulyasiya:** labelled synthetic scenarios (holiday waste, chiller degradation, after-hours, heating/cooling conflict,
+  meeting room) — kept apart from measured results.
+* Timeline: date and hour pickers, previous/next day, previous/next anomaly, play/pause, speed, reset. Deep links:
+  `/live?finding=<EV-id>`, `/live?at=YYYY-MM-DDTHH:MM`, `/live?alert=<token>`.
+
+## 12. Security of the public demo
+
+Open without login (per-visitor anonymous workspaces, rate and size limits, one analysis at a time, admin endpoints blocked).
+Alert settings, the test-e-mail endpoint and any e-mail delivery require `WATTSON_ADMIN_TOKEN`; SMTP credentials never leave the
+server. Ollama is never exposed. Do not commit `.env.wattson`, datasets, `outputs/`, model weights (`ollama pull qwen3:30b`
+downloads ~18.5 GB locally) or logs — all are git-ignored.
+
+## 13. Known limitations
+
+* The meter is building-level: room, equipment and cause are modelled hypotheses, labelled as such; virtual controls never reach
+  a real BMS.
+* The causal replay detector is a simple robust-z rule; it is a demonstration of *when* a finding could have been noticed, not a
+  validated real-time product.
+* The engineering analysis takes 1–3 minutes on a CPU and uses only electricity data (no gas).
+* E-mail delivery works only after the owner adds SMTP credentials; it has not been verified until a real test e-mail is sent.
+* Live telemetry alerts are not implemented (no telemetry source).

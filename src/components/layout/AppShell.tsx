@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Bot, ChevronDown, Cpu, Database, FileSpreadsheet, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, SearchCheck, Settings, TrendingUp, Upload, X,
+  Bot, ChevronDown, Cpu, Database, FileSpreadsheet, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, Ruler, SearchCheck, Settings, TrendingUp, Upload, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useApp } from '../../state/store'
+import { NotificationBell } from './NotificationBell'
 import { dateAz } from '../../lib/format'
 
 interface NavItem { to: string; label: string; hint: string; icon: LucideIcon }
@@ -19,6 +20,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/dashboard', label: 'Enerji icmalı', hint: 'Əsas göstəricilər bir baxışda', icon: LayoutDashboard },
       { to: '/analytics', label: 'Enerji analitikası', hint: 'İstehlak, temperatur və insan sayı', icon: LineChart },
       { to: '/waste', label: 'İsrafın aşkarlanması', hint: 'Artıq istehlak dövrləri və sübutlar', icon: SearchCheck },
+      { to: '/engineering', label: 'Mühəndislik analizi', hint: 'Müstəqil change-point modeli, istinadlar və müqayisə', icon: Ruler },
       { to: '/forecast', label: 'Enerji proqnozu', hint: 'Yaxın günlər üçün gözlənilən istehlak', icon: TrendingUp },
       { to: '/data', label: 'Məlumat mərkəzi', hint: 'Dataset yükləmə, yoxlama və tarixçə', icon: Database },
     ],
@@ -278,6 +280,7 @@ function TopNav() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <NotificationBell />
           <StatusMenu />
           <NavLink
             to="/settings"

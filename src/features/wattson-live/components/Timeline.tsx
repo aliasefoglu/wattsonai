@@ -1,6 +1,6 @@
-import { Pause, Play, RotateCcw, SkipForward } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Pause, Play, RotateCcw, SkipForward } from 'lucide-react'
 import { SCENARIOS, type ScenarioId } from '../simulation/scenarios'
-import { jumpTo, live, play, replayRange, resetLive, setLive, setScenario, stepMinutes, useLive, type Speed } from '../simulation/simulationStore'
+import { anomalyStarts, jumpDays, jumpTo, jumpToAnomaly, live, play, replayRange, resetLive, setLive, setScenario, stepMinutes, useLive, type Speed } from '../simulation/simulationStore'
 import { hhmm, isoDate, num } from './fmt'
 
 const SPEEDS: Speed[] = [1, 10, 60, 600]
@@ -56,6 +56,24 @@ export function Timeline() {
           <SkipForward size={15} />
         </button>
         <div className="min-w-[64px] text-[22px] font-semibold tracking-[-0.5px] text-heading tabular-nums">{hhmm(t)}</div>
+        <div className="flex items-center gap-1" role="group" aria-label="Tarix naviqasiyası">
+          <button onClick={() => jumpDays(-1)} className="grid size-9 place-items-center rounded-full border border-border text-body hover:text-heading" aria-label="Əvvəlki gün" title="Əvvəlki gün">
+            <ChevronLeft size={15} />
+          </button>
+          <button onClick={() => jumpDays(1)} className="grid size-9 place-items-center rounded-full border border-border text-body hover:text-heading" aria-label="Növbəti gün" title="Növbəti gün">
+            <ChevronRight size={15} />
+          </button>
+          {scenarioId === 'replay' && anomalyStarts().length > 0 && (
+            <>
+              <button onClick={() => jumpToAnomaly(-1)} className="inline-flex h-9 items-center gap-0.5 rounded-full border border-border px-2.5 text-[12px] text-body hover:text-heading" title="Əvvəlki anomaliya">
+                <ChevronsLeft size={14} /> Anomaliya
+              </button>
+              <button onClick={() => jumpToAnomaly(1)} className="inline-flex h-9 items-center gap-0.5 rounded-full border border-border px-2.5 text-[12px] text-body hover:text-heading" title="Növbəti anomaliya">
+                Anomaliya <ChevronsRight size={14} />
+              </button>
+            </>
+          )}
+        </div>
         <div className="flex items-center gap-1.5">
           <input
             type="date"

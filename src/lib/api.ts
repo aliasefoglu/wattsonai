@@ -10,11 +10,24 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+/** Administrator token (entered once in Settings, kept only in this browser). Sent as a header; never in URLs. */
+export function adminToken(): string {
+  try {
+    return localStorage.getItem('wattson-admin') || ''
+  } catch {
+    return ''
+  }
+}
+
+export async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const opts: RequestInit = { ...init }
+  const tok = adminToken()
+  const extra: Record<string, string> = tok ? { 'X-Wattson-Admin': tok } : {}
   if (init?.json !== undefined) {
     opts.body = JSON.stringify(init.json)
-    opts.headers = { 'Content-Type': 'application/json', ...(init.headers || {}) }
+    opts.headers = { 'Content-Type': 'application/json', ...extra, ...((init.headers as Record<string, string>) || {}) }
+  } else if (tok) {
+    opts.headers = { ...extra, ...((init?.headers as Record<string, string>) || {}) }
   }
   let res: Response
   try {

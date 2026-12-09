@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { api, type Lifecycle } from '../lib/api'
 import type { AIHealth, Analysis, BuildingConfig, Inventory, TimeSeries } from '../lib/types'
+import { alertsApi, type AlertList, type Tariff } from '../lib/alertsApi'
 
 export interface Filters {
   from: string | null
@@ -29,6 +30,9 @@ export interface AppState {
   night: boolean
   chatOpen: boolean
   pageState: Record<string, unknown>
+  /** the ONE selected electricity tariff (AZN/kWh) used by every money figure */
+  tariff: Tariff | null
+  alerts: AlertList | null
 }
 
 const prefersReduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -58,6 +62,8 @@ let state: AppState = {
   night: false,
   chatOpen: false,
   pageState: {},
+  tariff: null,
+  alerts: null,
 }
 
 const listeners = new Set<() => void>()
@@ -115,6 +121,13 @@ export async function refreshActive() {
       ...(changed ? { ts: null, tsFor: null, selectedEvent: null, excluded: [], filters: EMPTY_FILTERS, pageState: {} } : {}),
     })
     schedulePoll(lc)
+    // official findings -> notification centre (server-side dedup: a refresh never creates or e-mails them again)
+    if (changed && analysis && lc.state === 'completed') {
+      alertsApi
+        .historical(analysis.analysis_id)
+        .then(() => refreshAlerts())
+        .catch(() => null)
+    }
   } catch {
     if (my !== seq) return
     setState({ backend: 'down', analysisLoading: false })
@@ -194,4 +207,48 @@ export async function loadBuilding() {
 
 export function setPageState(ps: Record<string, unknown>) {
   setState({ pageState: ps })
+}
+
+// ------------------------------------------------------------------ tariff + notifications
+export async function refreshTariff() {
+  try {
+    setState({ tariff: await alertsApi.tariff() })
+  } catch {
+    /* backend down */
+  }
+}
+
+/** Selected tariff in AZN/kWh (the default demonstration tariff until the backend answered). */
+export const tariffValue = () => state.tariff?.azn_per_kwh ?? 0.125
+
+export async function setTariff(v: number | null) {
+  const t = v === null ? await alertsApi.resetTariff() : await alertsApi.putTariff(v)
+  setState({ tariff: t })
+  // money figures of the active analysis are re-priced by the backend: reload its summary
+  const a = state.analysis
+  if (a) {
+    try {
+      const r = await api.active()
+      if (r.analysis && r.analysis.analysis_id === a.analysis_id) setState({ analysis: r.analysis })
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function refreshAlerts() {
+  try {
+    setState({ alerts: await alertsApi.list() })
+  } catch {
+    /* backend down */
+  }
+}
+
+let alertTimer: number | null = null
+export function startAlertPolling() {
+  if (alertTimer !== null) return
+  void refreshAlerts()
+  alertTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshAlerts()
+  }, 20000)
 }

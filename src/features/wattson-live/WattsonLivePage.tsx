@@ -5,7 +5,9 @@ import { ensureTimeseries, useApp } from '../../state/store'
 import { buildModel, DEFAULT_BUILDING } from './simulation/building'
 import { SEASON_AZ } from './simulation/controlPolicy'
 import { scenarioById, type ScenarioId } from './simulation/scenarios'
-import { initLive, jumpToFinding, live, play, resetCamera, selectFloor, selectRoom, setLive, setScenario, stopClock, useLive } from './simulation/simulationStore'
+import { initLive, jumpToFinding, live, liveMode, openReplayAt, play, resetCamera, selectFloor, selectRoom, setLive, setReplayDetections, setScenario, stopClock, useLive } from './simulation/simulationStore'
+import { alertsApi } from '../../lib/alertsApi'
+import { refreshAlerts } from '../../state/store'
 import { LEGENDS } from './scene/colors'
 import { ControlsPanel } from './components/ControlsPanel'
 import { Inspector } from './components/Inspector'
@@ -132,11 +134,108 @@ function LiveHeader({ datasetName }: { datasetName: string | null }) {
         <span className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium ${playing ? 'bg-brand-soft text-brand' : 'bg-page text-body'}`}>
           <Activity size={14} /> {playing ? 'Simulyasiya aktiv' : 'Simulyasiya dayandırılıb'}
         </span>
+        <ModeBadge />
         <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-[12.5px] text-body" title={isReplay ? 'Bina səviyyəli ölçülmüş məlumat; otaq səviyyəsi modelləşdirilir' : 'Real analiz nəticəsi deyil'}>
           <Database size={14} /> {isReplay && datasetName ? `Tarixi məlumat: ${datasetName}` : 'Nümunə simulyasiya'}
         </span>
       </div>
     </header>
+  )
+}
+
+const MODE_INFO = {
+  historical: { k: 'A', label: 'Tarixi müşahidə', hint: 'Yüklənmiş datasetin ölçülmüş məlumatı dəyişdirilmədən təkrarlanır', cls: 'bg-brand-soft text-brand' },
+  alternative: { k: 'B', label: 'Alternativ idarəetmə simulyasiyası', hint: 'Tarixi şəraitdən başlayan hipotetik müdaxilə — ölçülmüş məlumat dəyişmir', cls: 'bg-[#EAF2F8] text-[#24506F]' },
+  demo: { k: 'C', label: 'Demo simulyasiya', hint: 'Sintetik ssenari — ölçülmüş nəticələrlə qarışdırılmır', cls: 'bg-warning-soft text-[#9A6A1F]' },
+} as const
+
+function ModeBadge() {
+  useLive((s) => s.version)
+  const m = MODE_INFO[liveMode(live.state)]
+  return (
+    <span className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium ${m.cls}`} title={m.hint}>
+      <b className="font-semibold">{m.k}</b> {m.label}
+    </span>
+  )
+}
+
+/** Historical replay -> notification centre (and the administrator's e-mail) when the replay clock reaches the
+ * moment the causal detector would have flagged an official finding. Demo scenarios raise labelled synthetic alerts. */
+function AlertWatcher({ analysisId }: { analysisId: string | null }) {
+  useLive((s) => s.version)
+  const scenarioId = useLive((s) => s.scenarioId)
+  const playing = useLive((s) => s.playing)
+  const ready = useLive((s) => s.ready)
+  const [note, setNote] = useState<string | null>(null)
+  // causal detection moments of the official findings
+  useEffect(() => {
+    if (!analysisId || !ready) return
+    let on = true
+    alertsApi
+      .detections(analysisId)
+      .then((r) => {
+        if (!on) return
+        const list = Object.entries(r.detections)
+          .filter(([, d]) => d.detected && d.detected_at)
+          .map(([eid, d]) => ({ eid, at: Date.parse(d.detected_at!.slice(0, 16) + ':00Z') }))
+        setReplayDetections(list, (eid) => {
+          alertsApi
+            .replay(analysisId, eid)
+            .then((x) => {
+              if (x.created) setNote(`Simulyasiya xəbərdarlığı: ${eid} — kauzal aşkarlama ${x.detection.detected_on ?? ''}`)
+              void refreshAlerts()
+            })
+            .catch(() => null)
+        })
+      })
+      .catch(() => null)
+    return () => {
+      on = false
+    }
+  }, [analysisId, ready])
+  // synthetic demo scenarios: one labelled alert per scenario and simulated day when a problem appears
+  const sent = useState(() => new Set<string>())[0]
+  const tw = live.twin
+  useEffect(() => {
+    if (!tw || !playing || scenarioId === 'replay' || scenarioId === 'normal') return
+    const e = tw.engine('baseline')
+    let rooms = 0
+    let kw = 0
+    const ids: string[] = []
+    for (let i = 0; i < e.n; i++) {
+      if (e.waste[i] > 0.05) {
+        rooms++
+        kw += e.waste[i]
+        if (ids.length < 5 && live.model) ids.push(live.model.rooms[i].id)
+      }
+    }
+    let eq = 0
+    for (let k = 0; k < e.eqStatus.length; k++) if (e.eqStatus[k] === 2) eq++
+    if (rooms === 0 && eq === 0) return
+    const day = new Date(tw.t).toISOString().slice(0, 10)
+    const key = `${scenarioId}|${day}`
+    if (sent.has(key)) return
+    sent.add(key)
+    const scen = scenarioId === 'meeting' ? 'meeting' : scenarioId
+    if (!['holiday', 'chiller', 'afterhours', 'conflict', 'meeting'].includes(scen)) return
+    alertsApi
+      .simulation({ scenario: scen, sim_time: new Date(tw.t).toISOString().slice(0, 16), room_ids: ids, detail: `${rooms} otaqda modelləşdirilmiş israf (≈${kw.toFixed(1)} kW), ${eq} avadanlıqda kritik vəziyyət — nümunə simulyasiya, real ölçmə deyil.` })
+      .then((x) => {
+        if (x.created) setNote(`Simulyasiya xəbərdarlığı yaradıldı: ${x.alert.title}`)
+        void refreshAlerts()
+      })
+      .catch(() => null)
+  })
+  useEffect(() => {
+    if (!note) return
+    const t = window.setTimeout(() => setNote(null), 7000)
+    return () => window.clearTimeout(t)
+  }, [note])
+  if (!note) return null
+  return (
+    <div role="status" className="fixed right-4 bottom-4 z-[60] max-w-[360px] rounded-[14px] border border-border bg-surface px-4 py-3 text-[12.5px] text-heading shadow-[var(--shadow-pop)]">
+      {note}
+    </div>
   )
 }
 
@@ -324,7 +423,10 @@ export default function WattsonLivePage() {
     const device = params.get('device')
     const go = params.get('goto')
     const cat = params.get('category')
-    if (!sc && !finding && !floor && !sel && !mode && !device && !go && !cat) return
+    const atRaw = params.get('at')
+    const roomP = params.get('room')
+    const atMs = atRaw && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?/.test(atRaw) ? Date.parse((atRaw.length >= 16 ? atRaw.slice(0, 16) : atRaw.slice(0, 10) + 'T08:00') + ':00Z') : NaN
+    if (!sc && !finding && !floor && !sel && !mode && !device && !go && !cat && !atRaw && !roomP) return
     // device navigation (equipment list, analytics, assistant): same registry ids everywhere
     if (device && getDevice(model, device)) showDeviceIn3D(model, device)
     if (go && getDevice(model, go) && webgl) gotoDevice(model, go)
@@ -334,7 +436,10 @@ export default function WattsonLivePage() {
       window.setTimeout(() => document.getElementById('live-control')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120)
     }
     if (finding) jumpToFinding(finding === 'top' ? (analysis?.events.filter((e) => e.selected).sort((a, b) => b.excess_kwh - a.excess_kwh)[0]?.eid ?? '') : finding)
-    else if (sc && SCENARIO_IDS.includes(sc) && sc !== live.state.scenarioId) setScenario(sc)
+    else if (sc && SCENARIO_IDS.includes(sc) && sc !== live.state.scenarioId && !(sc === 'replay' && Number.isFinite(atMs))) setScenario(sc)
+    // exact historical moment (e-mail / finding links): replay of the uploaded dataset at that date and hour
+    if (Number.isFinite(atMs)) openReplayAt(atMs, finding && finding !== 'top' ? finding : undefined)
+    if (roomP && model.rooms.some((r) => r.id === roomP)) selectRoom(roomP)
     if (floor && floor >= 1 && floor <= model.floors) selectFloor(floor)
     if (sel === 'meeting_room') {
       const f = floor ?? live.state.floor ?? Math.min(8, model.floors)
@@ -364,6 +469,7 @@ export default function WattsonLivePage() {
   return (
     <div className="live-page mx-auto max-w-[1440px] space-y-4">
       <LiveHeader datasetName={analysis?.dataset_name ?? null} />
+      <AlertWatcher analysisId={series ? aid : null} />
       <LiveMetrics />
       <ScenarioBar />
       <div className={`live-workspace${panelsHidden ? ' is-full' : ''}${exploring ? ' is-explore' : ''}`}>

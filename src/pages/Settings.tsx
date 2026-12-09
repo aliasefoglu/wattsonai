@@ -5,6 +5,7 @@ import type { BuildingConfig } from '../lib/types'
 import { loadBuilding, refreshAI, setState, useApp, setPageState } from '../state/store'
 import { Card, Notice, PageHeader, Prov, Spinner } from '../components/ui'
 import { num } from '../lib/format'
+import { NotificationSettingsCard, TariffCard } from '../components/SettingsAlerts'
 
 const PRESETS: { label: string; floors: number; rooms: number }[] = [
   { label: '12 × 55 (referans)', floors: 12, rooms: 55 },
@@ -169,6 +170,8 @@ export default function Settings() {
           )}
         </Card>
         <div className="space-y-5">
+          <TariffCard />
+          <NotificationSettingsCard />
           {inventory && (
             <Card title="Otaq inventarı (simulyasiya)" actions={<Prov kind="sim" />}>
               <dl className="grid grid-cols-2 gap-y-1 text-[12.5px]">
@@ -205,6 +208,7 @@ export default function Settings() {
           <Card title="Məxfilik və saxlama">
             <ul className="list-disc space-y-1 pl-5 text-[12.5px] text-slate">
               <li>Backend yalnız 127.0.0.1 ünvanında dinləyir; CORS yalnız lokal frontendə icazə verir.</li>
+              <li>E-poçt məlumatları (SMTP) yalnız serverin şəxsi mühit faylında saxlanılır, brauzerə heç vaxt göndərilmir.</li>
               <li>Yüklənmiş fayllar data/uploads, nəticələr outputs/runs qovluğundadır; Məlumat mərkəzindən silinə bilər.</li>
               <li>Heç bir məlumat xarici xidmətə göndərilmir; AI lokal Ollama ilə işləyir.</li>
             </ul>
