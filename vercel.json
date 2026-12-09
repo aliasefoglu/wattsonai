@@ -3,7 +3,7 @@
     "rewrites":  [
                      {
                          "source":  "/api/:path*",
-                         "destination":  "https://rap-university-refine-adjustable.trycloudflare.com/api/:path*"
+                         "destination":  "https://dates-written-matrix-springer.trycloudflare.com/api/:path*"
                      },
                      {
                          "source":  "/((?!api/).*)",
