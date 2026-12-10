@@ -73,6 +73,12 @@ def _jsonable(o: Any):
     return o
 
 
+def _benchmark(fingerprint: str, events: list[dict]) -> dict | None:
+    from .benchmark import benchmark_for
+    sel = [e for e in events if e["selected"]]
+    return benchmark_for(fingerprint, float(sum(e["excess_kwh"] for e in sel)), len(sel))
+
+
 def _run_audit(f, bcfg, ing, tariff, v1_events, v1_expected, equip) -> dict | None:
     """Wattson Audit Engine: the authoritative analysis. Returns None when disabled (WATTSON_ENGINE=v1) or when it fails,
     in which case the V1 result (ML baseline) is used unchanged as the fallback."""
@@ -272,6 +278,7 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
         "series_info": det["series_info"],
         "validation_metadata": {"baseline_cv": cv},
         "intelligence": intel,
+        "reference_benchmark": _benchmark(ing.fingerprint, events),
         "v1": v1_block,
         "timings_s": timings,
         "limitations": [

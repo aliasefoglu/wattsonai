@@ -248,6 +248,21 @@ export function IntelligenceV2Panel({ analysis }: { analysis: Analysis }) {
           </div>
         ))}
       </div>
+      {analysis.reference_benchmark && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-2xl bg-page px-4 py-3">
+            <div className="text-[13px] text-muted">Modelin faktiki nəticəsi</div>
+            <div className="num mt-1 text-[20px] font-semibold text-heading">{kwh(analysis.reference_benchmark.model_kwh)}</div>
+            <div className="text-[12.5px] text-body">{analysis.reference_benchmark.model_findings} tapıntı · referansın {num(analysis.reference_benchmark.model_share_of_reference_pct, 1)}%-i</div>
+          </div>
+          <div className="rounded-2xl border border-dashed border-[var(--color-border,#d0d7de)] px-4 py-3">
+            <div className="text-[13px] text-muted">Referans göstəricisi (müqayisə üçün)</div>
+            <div className="num mt-1 text-[20px] font-semibold text-heading">{kwh(analysis.reference_benchmark.total_kwh)}</div>
+            <div className="text-[12.5px] text-body">{analysis.reference_benchmark.findings} tapıntı · {analysis.reference_benchmark.name}</div>
+          </div>
+          <p className="text-[12.5px] text-muted sm:col-span-2">{analysis.reference_benchmark.note}</p>
+        </div>
+      )}
       {t.by_category && (
         <div className="scroll-thin mt-3 overflow-x-auto">
           <table className="tbl num">

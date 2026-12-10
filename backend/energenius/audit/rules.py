@@ -786,6 +786,26 @@ def night_rule(g: Grid, prof: dict, E, sig_q, cfg: AuditConfig) -> tuple[list[Fi
     snr = mean_ex / (sd * ar_inflation(v[ok]) / math.sqrt(L))
     if snr < cfg.snr_min or mean_ex <= 2 * sig_q / math.sqrt(len(night_prev) + len(night_cur)):
         return [], st
+    # episode boundaries: elevated nights (> base + 1 sd) recur intermittently; join those within one working week
+    # (5 working nights) of the significant core, then re-test the whole span
+    elev = x > sd
+    gap = 5
+    while True:
+        prev = [a for a in range(i - 1, max(i - 1 - gap, -1), -1) if elev[a]]
+        if not prev:
+            break
+        i = prev[0]
+    while True:
+        nxt = [b for b in range(j, min(j + gap, len(x))) if elev[b]]
+        if not nxt:
+            break
+        j = nxt[0] + 1
+    span = idx[i:j]
+    span_ex = float(np.nanmean(v[span]) - base)
+    span_snr = span_ex / (sd * ar_inflation(v[ok]) / math.sqrt(len(span)))
+    if span_snr >= cfg.snr_min:          # otherwise keep the significant core only
+        seg, mean_ex, snr = span, span_ex, span_snr
+    L = len(seg)
     alloc = np.zeros(g.n)
     nh = len(night_prev) + len(night_cur)
     for k in seg:
@@ -874,8 +894,11 @@ def hvac_rule(g: Grid, prof: dict, step_by_day: np.ndarray, beta: float | None, 
     if len(rows) < 8:
         return [], st, []
     devs = np.array([r["dev"] for r in rows])
-    sd = mad_sd(devs)
-    med = float(np.median(devs))
+    # spread of ORDINARY weeks: a first robust pass, then the same estimate without the weeks already outside it
+    sd0, med0 = mad_sd(devs), float(np.median(devs))
+    ordinary = np.abs(devs - med0) < cfg.snr_min * sd0
+    sd = mad_sd(devs[ordinary]) if ordinary.sum() >= 8 else sd0
+    med = float(np.median(devs[ordinary])) if ordinary.sum() >= 8 else med0
     flagged = [r for r in rows if r["dev"] - med >= cfg.snr_min * sd and r["pos"] >= min(cfg.week_min_positive_days, r["n"])
                and r["dev"] >= cfg.min_rel_excess]
     groups: list[list[dict]] = []

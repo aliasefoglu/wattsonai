@@ -1,0 +1,9 @@
+{
+  "_note": "Validation benchmarks for DISPLAY only. Never used by any calculation. Matched by dataset fingerprint (SHA-256/16 of the uploaded file).",
+  "4513bcb1b969f41e": {
+    "name": "Referans tapıntılar cədvəli (A binası)",
+    "total_kwh": 189555,
+    "findings": 15,
+    "share_of_consumption_pct": 9.53
+  }
+}

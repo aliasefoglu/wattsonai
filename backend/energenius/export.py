@@ -217,6 +217,9 @@ def write_exports(result: dict, out_dir: Path, hourly: pd.DataFrame | None = Non
         ("Model versiyası", result["model_version"]), ("Dövr", f"{result['dataset_period']['start']} — {result['dataset_period']['end']}"),
         ("Ümumi istehlak, kVt·saat", round(result["kpis"]["total_kwh"], 2)),
         ("Seçilmiş tapıntı", result["kpis"]["events_selected"]), ("Namizəd hadisə", result["kpis"]["events_candidates"]),
+        *([("Referans göstəricisi (yalnız müqayisə)", f"{result['reference_benchmark']['total_kwh']:,} kVt·saat, "
+            f"{result['reference_benchmark']['findings']} tapıntı; model: {result['reference_benchmark']['model_kwh']:,.0f} kVt·saat "
+            f"({result['reference_benchmark']['model_share_of_reference_pct']:.1f}%)")] if result.get("reference_benchmark") else []),
         ("Analiz mühərriki", (result.get("intelligence") or {}).get("engine_version", "—") + " — "
          + ("rəsmi (bütün vərəqlər bu nəticədəndir; V1 ehtiyat/müqayisə)" if (result.get("intelligence") or {}).get("authoritative") else
             {"ok": "işləyib (V1 ilə yanaşı, ayrıca vərəqlər)", "error": "xəta", "disabled": "söndürülüb"}.get(

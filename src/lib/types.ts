@@ -196,6 +196,7 @@ export interface Analysis {
   validation_metadata: { baseline_cv: { folds: number; scheme: string; models: Record<string, CvMetrics> } }
   intelligence?: IntelligenceV2
   engine?: 'audit' | 'v1'
+  reference_benchmark?: { name: string; total_kwh: number; findings: number; model_kwh: number; model_findings: number; model_share_of_reference_pct: number | null; difference_kwh: number; note: string } | null
   v1?: { model_version: string; excess_kwh: number; selected: number; role: string } | null
   timings_s: Record<string, number>
   limitations: string[]
