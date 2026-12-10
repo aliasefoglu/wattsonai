@@ -31,13 +31,16 @@ from ..tariff import round_money
 from . import model as M
 from .references import DEFAULT_ASSUMPTIONS, REFERENCES, STATUS_LABEL
 
-METHOD_VERSION = "wattson-eng-1.0.0"
+METHOD_VERSION = "wattson-eng-1.1.0"
 MAX_FINDINGS = 25
 AUDIT = [
     ("Xronoloji sıralama", "İnterpolyasiyadan əvvəl sıralanmırdı", "Sıra əvvəlcə vaxta görə sıralanır"),
     ("Çatışmayan insan sayı", "0 ilə doldurulurdu (bina boş sayılırdı)", "Həmin saatlar hesabdan çıxarılır və sayılır"),
     ("Çatışmayan istehlak", "İnterpolyasiya edilib ölçülmüş kimi istifadə olunurdu", "Çıxarılır; uydurulmur"),
-    ("İkiqat sayma", "İl boyu qeyri-iş günü tapıntısı və epizodlar eyni kVt·saatı iki dəfə sayırdı", "Epizod günlərində il boyu tapıntı yalnız tipik səviyyəni sayır"),
+    ("İkiqat sayma", "İl boyu qeyri-iş günü tapıntısı və epizodlar eyni kVt·saatı iki dəfə sayırdı", "Gündəlik bölgü cədvəli: epizod yalnız adi səviyyədən yuxarı hissəni, il boyu tapıntı qalanını sayır"),
+    ("Qeyri-iş günü sərhədi", "Qeyri-iş saatları təqvim tarixi ilə qruplaşdırılırdı: 23:00 saatı ayrıca 1 saatlıq 'gün' olur, σ şişir və epizodlar itirdi",
+     "23:00 növbəti günə aiddir (əsas modelin təqvim qaydası); yalnız tam 24 saatlıq günlər epizod statistikasına daxildir"),
+    ("Ventilyasiya göstəricisi", "Pik (99-cu persentil) insan sayı ilə hesablanırdı", "İş günləri 08:00–17:59 orta insan sayı; giriş dəyərləri göstərilir"),
     ("25 sətir limiti", "Limit aylıq cəmlərdən sonra tətbiq olunurdu", "Limit əvvəl, bütün cəmlər sonra"),
     ("Pul yuvarlaqlaşdırması", "Hər tapıntı tam manata yuvarlaqlaşdırılıb sonra toplanırdı", "Cəm yuvarlaqlaşdırılmamış dəyərlərdən, göstərişdə 2 onluq"),
     ("Reqressiya alt çoxluqları", "Boş/kiçik alt çoxluqda xəta", "Qorunur: aydın xəta və ya sabit model"),
@@ -85,6 +88,17 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
     P, d, clean = M.auto_fit(df)
     d["body"] = d.groupby("date")["T"].transform("mean").map(M.body_adj)
     rows = sorted(M.detect(d), key=lambda r: (r["start"], r["band"]))
+    candidates = len(rows)
+    dropped_kwh = 0.0
+    if len(rows) > MAX_FINDINGS:                                                     # audit 5: cap FIRST
+        # policy: keep the largest; a capped-out non-working-day episode returns its kWh to the year-round
+        # finding (ENG-01), any other capped-out candidate is reported in totals.excluded_candidates_kwh
+        nwa = next((r for r in rows if r["kind"] == "nonwork_all"), None)
+        ranked = sorted(rows, key=lambda r: (r["kind"] != "nonwork_all", -r["waste"]))
+        keep, drop = ranked[:MAX_FINDINGS], ranked[MAX_FINDINGS:]
+        M.return_episode_energy(keep, [r for r in drop if r["kind"] == "nonwork_ep"])
+        dropped_kwh = float(sum(r["waste"] for r in drop if not (r["kind"] == "nonwork_ep" and nwa is not None)))
+        rows = sorted(keep, key=lambda r: (r["start"], r["band"]))
     F = []
     for r in rows:
         info, cause, typ, mech, eq = M.classify(d, r)
@@ -94,10 +108,6 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
                       mech=mech, save=float(sv.sum()), days=len(r["days"]), series=r["series"], sseries=sv,
                       mean_T=float(info.get("T", np.nan)), act=float(info.get("act", np.nan) or np.nan), th=float(info.get("th", np.nan) or np.nan),
                       rel=float(r.get("rel", 0.0))))
-    candidates = len(F)
-    if len(F) > MAX_FINDINGS:                                                        # audit 5: cap FIRST
-        F = sorted(F, key=lambda f: -f["waste"])[:MAX_FINDINGS]
-        F = sorted(F, key=lambda f: f["start"])
     for i, f in enumerate(F, 1):
         f["id"] = f"ENG-{i:02d}"
         f["azn"] = f["save"] * tariff                                                   # audit 6: unrounded
@@ -107,6 +117,28 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
     total = float(d.kwh.sum())
     waste_tot = float(sum(f["waste"] for f in F))
     save_tot = float(sum(f["save"] for f in F))
+
+    # --- non-working-day allocation ledger (one owner per kWh) and its accounting identity
+    L, linfo = M.nonwork_ledger(d) if (~d.workday).any() else (None, None)
+    nonwork_accounting = None
+    if L is not None:
+        eng01 = next((f for f in F if f["kind"] == "nonwork_all"), None)
+        eps = [f for f in F if f["kind"] == "nonwork_ep"]
+        ep_kwh = float(sum(f["waste"] for f in eps))
+        total_nw = float(L.excess.sum())
+        owned = (float(eng01["waste"]) if eng01 else 0.0) + ep_kwh
+        nonwork_accounting = {
+            **{k: v for k, v in linfo.items()}, "total_eligible_excess_kwh": total_nw,
+            "year_round_kwh": float(eng01["waste"]) if eng01 else None, "year_round_id": None, "episodes_kwh": ep_kwh,
+            "episode_ids": [], "balanced": bool(eng01 is not None and abs(owned - total_nw) <= 1e-6 * max(1.0, abs(total_nw))),
+            "start_sigma": M.EP_START, "extend_sigma": M.EP_EXTEND, "min_observations": M.EP_MIN_OBS, "recoverable_share": M.RULE_SHARE,
+            "rule": "Gündəlik artıq = Σ faktiki − Σ teorik (qeyri-iş saatları; 23:00 növbəti günə aiddir). Adi səviyyə = tam (24 saatlıq) "
+                    "qeyri-iş günlərinin medianı; σ = 1,4826·MAD(gündən-günə fərq)/√2. Epizod: əlavə artıq ≥3σ ilə başlayır, ≥2σ olduqca "
+                    "qeyri-iş günləri ardıcıllığında genişlənir, ən az 2 müşahidə. Epizoda yalnız adi səviyyədən yuxarı hissə yazılır; "
+                    "qalan hissə il boyu tapıntıya (ENG-01) qalır.",
+        }
+        if eng01 is not None and not nonwork_accounting["balanced"]:
+            nonwork_accounting["imbalance_kwh"] = owned - total_nw      # reported, never forced
 
     # --- monthly
     months = [m for m in range(1, 13) if (d.month == m).any()]
@@ -156,7 +188,8 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
     span_days = (d.date.max() - d.date.min()).days + 1
     annual = total * 365.0 / span_days if span_days else total
     work = d[d.workday & (d.band == "iş saatları")]
-    peak_ppl = float(d.ppl.quantile(0.99)) if len(d) else 0.0
+    # working days, 08:00–17:59, valid occupancy only (hours without occupancy were excluded in frame_from_timeseries);
+    # the frame is equally spaced hourly, so the arithmetic mean is the time-weighted mean
     mean_work_ppl = float(work.ppl.mean()) if len(work) else 0.0
     body_total_w = A["body_sensible_w"] + A["body_latent_w"]
     indicators = {
@@ -170,9 +203,13 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
                           "mean_work_people": mean_work_ppl, "thermal_kw_work_hours": mean_work_ppl * body_total_w / 1000,
                           "cooling_electric_kw_equiv": mean_work_ppl * body_total_w / 1000 / A["cop_cooling"],
                           "note": "İnsan istiliyi empirik referansın içindədir — burada yalnız göstərici kimi verilir, ikinci dəfə nəzərə alınmır."},
-        "ventilation": {"l_s_person": A["vent_l_s_person"], "l_s_m2": A["vent_l_s_m2"], "design_people": peak_ppl,
-                        "required_l_s": (A["vent_l_s_person"] * peak_ppl + A["vent_l_s_m2"] * area) if area else None,
-                        "note": "Təmsili ofis dəyərləri (ASHRAE 62.1 tipli); binanın faktiki ventilyasiya layihəsi ilə yoxlanılmalıdır."},
+        "ventilation": {"l_s_person": A["vent_l_s_person"], "l_s_m2": A["vent_l_s_m2"], "design_people": mean_work_ppl,
+                        "people_basis": "İş günləri, 08:00–17:59, etibarlı insan sayı müşahidələrinin orta qiyməti",
+                        "people_hours": int(len(work)), "area_m2": area,
+                        "people_l_s": A["vent_l_s_person"] * mean_work_ppl, "area_l_s": (A["vent_l_s_m2"] * area) if area else None,
+                        "required_l_s": (A["vent_l_s_person"] * mean_work_ppl + A["vent_l_s_m2"] * area) if area else None,
+                        "note": "Sadələşdirilmiş istinad xarici hava sərfi (ASHRAE 62.1 ofis dəyərləri, bütün bina üçün bir hesab): "
+                                "ASHRAE 62.1-ə tam uyğunluğu sübut etmir; binanın faktiki ventilyasiya layihəsi ilə yoxlanılmalıdır."},
         "efficiency": {"cop_reference": A["cop_cooling"],
                        "heating_slope_kwh_per_c_person": tmodel["per_person"]["b_heat"],
                        "cooling_slope_kwh_per_c_person": tmodel["per_person"]["c_cool"],
@@ -214,6 +251,9 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
             f["wattson_overlap"] = [e["eid"] for e in sel
                                     if fd & {x.strftime("%Y-%m-%d") for x in pd.date_range(e["start"][:10], e["end"][:10])}]
 
+    if nonwork_accounting is not None:
+        nonwork_accounting["year_round_id"] = next((f["id"] for f in F if f["kind"] == "nonwork_all"), None)
+        nonwork_accounting["episode_ids"] = [f["id"] for f in F if f["kind"] == "nonwork_ep"]
     findings = [{"id": f["id"], "start": _iso(f["start"]), "end": _iso(f["end"]), "band": f["band"], "kind": f["kind"], "days": f["days"],
                  "hours": M.BAND_HOURS.get(f["band"], "—"), "waste_kwh": f["waste"], "waste_azn": f["waste_azn"], "savings_kwh": f["save"],
                  "savings_azn": f["azn"], "cause": f["cause"], "evidence": f["proof"], "equipment": f["eq"], "type": f["typ"],
@@ -229,8 +269,9 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
                    "waste_kwh": waste_tot, "waste_pct": 100 * waste_tot / total if total else None,
                    "savings_kwh": save_tot, "savings_pct": 100 * save_tot / total if total else None,
                    "waste_azn": round_money(waste_tot * tariff), "savings_azn": round_money(save_tot * tariff),
-                   "clean_days": int(d[clean].date.nunique()), "candidates": candidates, "official": len(F)},
-        "findings": findings, "monthly": monthly, "reference": ref, "temperature_model": tmodel, "indicators": indicators,
+                   "clean_days": int(d[clean].date.nunique()), "candidates": candidates, "official": len(F),
+                   "excluded_candidates_kwh": dropped_kwh},
+        "findings": findings, "monthly": monthly, "nonwork_accounting": nonwork_accounting, "reference": ref, "temperature_model": tmodel, "indicators": indicators,
         "example_day": {"date": _iso(ex_day), "hours": example}, "comparison": comparison,
         "assumptions": [
             {"topic": "Sabit yük", "text": "Bina boş olan iş günü gecələrindən (00:00–04:59) temperaturdan asılı change-point əyrisi."},
@@ -238,6 +279,13 @@ def analyse(ts: dict, building: dict, tariff: float, wattson_events: list[dict] 
             {"topic": "Bədən istiliyi", "text": f"{A['body_sensible_w']} Vt həssas + {A['body_latent_w']} Vt gizli, COP {A['cop_cooling']}: referansın içindədir, ayrıca göstərilir."},
             {"topic": "Mövsüm", "text": f"Günün orta xarici temperaturu < {A['t_heat_c']} °C isitmə, > {A['t_cool_c']} °C soyutma, arası keçid (təmsili hədlər)."},
             {"topic": "Aşkarlama", "text": "3/5/7 günlük orta artıq səs-küyün 2,0/1,5/1,25 qatı; ən az 3 gün (qeyri-iş günü 2); nisbi artıq ≥5%; həcm ≥ illik istehlakın 0,02%-i. Retrospektivdir (mərkəzləşdirilmiş pəncərələr)."},
+            {"topic": "Qeyri-iş günü epizodları", "text": "Adi səviyyə = tam qeyri-iş günlərinin gündəlik artığının medianı; σ = 1,4826·MAD(gündən-günə fərq)/√2; "
+                                                         "başlanğıc ≥3σ, genişlənmə ≥2σ, ən az 2 ardıcıl qeyri-iş günü (aradakı iş günləri sayılmır). Epizoda yalnız adi "
+                                                         "səviyyədən yuxarı hissə yazılır, qalanı il boyu tapıntıdadır: hər kVt·saatın bir sahibi var. Natamam günlər epizod "
+                                                         "hesabına daxil edilmir, artığı il boyu tapıntıda qalır. Səbəb: bayram payı ≥40% → təqvim; orta T > 18 °C → soyutma; "
+                                                         "< 12 °C → isitmə; əks halda neytral fərziyyə."},
+            {"topic": "Ventilyasiya göstəricisi", "text": "2,5 L/s × iş saatlarında (iş günləri 08:00–17:59) orta insan sayı + 0,3 L/s·m² × ümumi sahə. "
+                                                          "Sadələşdirilmiş istinad hesabıdır, ASHRAE 62.1-ə uyğunluq sübutu deyil."},
             {"topic": "Qənaət", "text": "Qayda ilə bağlanan israfın 90%-i; nasazlıqda ilk 5 günün israfı itir (3 gün aşkarlama + 2 gün təmir). Fərziyyədir, zəmanət deyil."},
             {"topic": "Tarif", "text": f"{tariff:.3f} AZN/kVt·saat — vahid tarif (Tənzimləmələr). Tarif dəyişəndə yalnız AZN dəyişir."},
             {"topic": "Məhdudiyyət", "text": "Sayğac bina səviyyəsindədir: səbəb və avadanlıq əsaslandırılmış fərziyyədir. Qaz/istilik datası yoxdur."},
@@ -301,7 +349,8 @@ def write_excel(path: Path, res: dict) -> Path:
         ["Enerji intensivliyi, kVt·saat/m²·il", round(ind["eui_kwh_m2"], 1) if ind["eui_kwh_m2"] else "—"],
         ["CIBSE TM46 elektrik benchmark-ı", ind["benchmark_elec_kwh_m2"]],
         ["İstifadə olunan saatlar / cəmi", f"{res['data']['hours_used']} / {res['data']['hours_total']}"],
-        ["Metod versiyası", res["method_version"]]], [44, 30])
+        *_vent_rows(ind.get("ventilation") or {}), *_nonwork_rows(res.get("nonwork_accounting")),
+        ["Metod versiyası", res["method_version"]]], [52, 30])
     ws = wb.create_sheet("Aylıq")
     sheet(ws, "Aylıq cədvəl", ["Ay", "Fəsil", "Orta temp., °C", "Faktiki", "Teorik", "Bare minimum", "İsraf", "Qənaət, kVt·saat", "Qənaət, AZN", "İsraf, %"],
           [[m["name"], m["season"], m["mean_T"], round(m["actual_kwh"], 1), round(m["theoretical_kwh"], 1), round(m["minimum_kwh"], 1),
@@ -332,6 +381,25 @@ def write_excel(path: Path, res: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
     return path
+
+
+def _vent_rows(v: dict) -> list[list]:
+    if v.get("required_l_s") is None:
+        return []
+    return [["İstinad xarici hava sərfi (sadələşdirilmiş), L/s", round(v["required_l_s"], 1)],
+            ["  Orta insan sayı (iş günləri 08:00–17:59)", round(v["design_people"], 2)],
+            ["  2,5 L/s × insan + 0,3 L/s·m² × sahə", f"{round(v.get('people_l_s') or 0, 1)} + {round(v.get('area_l_s') or 0, 1)}"]]
+
+
+def _nonwork_rows(a: dict | None) -> list[list]:
+    if not a:
+        return []
+    return [["Qeyri-iş günlərinin ümumi artığı, kVt·saat", round(a["total_eligible_excess_kwh"], 1)],
+            [f"  İl boyu tapıntı ({a.get('year_round_id') or '—'}), kVt·saat", round(a["year_round_kwh"], 1) if a.get("year_round_kwh") is not None else "—"],
+            [f"  Epizodlar ({', '.join(a.get('episode_ids') or []) or '—'}), kVt·saat", round(a["episodes_kwh"], 1)],
+            ["  Adi səviyyə (median) / σ, kVt·saat/gün",
+             f"{round(a['ordinary_level_kwh'], 1) if a.get('ordinary_level_kwh') is not None else '—'} / {round(a['sigma_kwh'], 1) if a.get('sigma_kwh') is not None else '—'}"],
+            ["  Balans", "uyğundur" if a.get("balanced") else "yoxlanmalıdır"]]
 
 
 def reprice(res: dict, tariff: float) -> dict:

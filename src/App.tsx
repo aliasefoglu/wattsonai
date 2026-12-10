@@ -70,8 +70,16 @@ export default function App() {
           if (l.at) q.set('at', l.at.slice(0, 16))
           navigate(`/live?${q}`, { replace: true })
         }
-      } catch {
-        navigate(pathname, { replace: true })
+      } catch (e) {
+        if ((e as { status?: number }).status === 403) {
+          // a link into a visitor's private analysis: only the administrator may open it
+          try {
+            sessionStorage.setItem('wattson-link-pending', tok)
+          } catch {
+            /* ignore */
+          }
+          navigate('/settings', { replace: true })
+        } else navigate(pathname, { replace: true })
       }
     })()
     return () => {

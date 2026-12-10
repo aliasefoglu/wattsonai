@@ -21,6 +21,7 @@ import html
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import smtplib
@@ -86,7 +87,7 @@ def email_config() -> dict:
         "username": _env("WATTSON_EMAIL_USERNAME"),
         "password_set": bool(_env("WATTSON_EMAIL_APP_PASSWORD")),
         "tls": _env("WATTSON_EMAIL_TLS", "true").lower() in ("1", "true", "yes"),
-        "recipient": _env("WATTSON_ALERT_RECIPIENT", "aliasefoglu@gmail.com"),
+        "recipient": _env("WATTSON_ALERT_RECIPIENT"),          # fixed operator address, private .env.wattson only
         "cooldown_min": int(_env("WATTSON_EMAIL_COOLDOWN_MINUTES", "15") or 15),
         "public_url": _env("WATTSON_PUBLIC_URL", "https://wattsonai.vercel.app").rstrip("/"),
     }
@@ -120,15 +121,21 @@ def is_admin(header_value: str | None, *, local_request: bool, public_demo: bool
 
 # ------------------------------------------------------------------ settings (server-wide, admin only)
 class AlertSettings(BaseModel):
-    email_enabled: bool = False
+    email_enabled: bool = True          # effective only when SMTP is configured (WATTSON_EMAIL_ENABLED + App Password)
     historical_enabled: bool = True
     simulation_enabled: bool = True
     live_enabled: bool = False
     min_severity: Literal["info", "warning", "critical"] = "warning"
     cooldown_minutes: int = Field(15, ge=1, le=1440)
-    historical_mode: Literal["summary", "individual"] = "summary"
-    max_per_hour: int = Field(6, ge=1, le=30)
-    max_per_day: int = Field(20, ge=1, le=100)
+    historical_mode: Literal["summary", "individual"] = "summary"      # admin option: one e-mail per meaningful finding
+    max_per_hour: int = Field(30, ge=1, le=60)
+    max_per_day: int = Field(60, ge=1, le=200)
+    # trusted server event "analysis completed" (also for anonymous public visitors): fixed recipient, server-built content
+    public_auto_enabled: bool = True
+    public_max_per_session_day: int = Field(2, ge=0, le=20)     # completed-analysis e-mails per visitor workspace per 24 h
+    public_max_per_day: int = Field(15, ge=0, le=100)           # completed-analysis e-mails from all visitors per 24 h
+    public_dedup_hours: int = Field(24, ge=1, le=720)            # the same dataset (fingerprint) is reported once per window
+    individual_max_per_analysis: int = Field(5, ge=1, le=10)
 
 
 SETTINGS_FILE = DATA_DIR / "alert_settings.json"
@@ -386,28 +393,66 @@ Wattson AI · Enerjini anla. İsrafı azalt.</td></tr>
     return html_body, text
 
 
-def render_summary(alerts: list[dict], analysis: dict, tariff: float, live_url: str | None) -> tuple[str, str, str]:
-    """One consolidated e-mail for a completed historical analysis (instead of one e-mail per finding)."""
+def render_summary(alerts: list[dict], analysis: dict, tariff: float, live_url: str | None,
+                   links: dict[str, str] | None = None, max_items: int = 10) -> tuple[str, str, str]:
+    """One consolidated e-mail for a completed historical analysis. Every listed finding carries its date and hours,
+    excess kWh, money, recoverable savings, cause hypothesis, recommended action and its own Wattson Live link."""
+    links = links or {}
+    items = sorted(alerts, key=lambda a: -(a.get("excessEnergyKwh") or 0))[:max_items]
     tot = sum(a.get("excessEnergyKwh") or 0 for a in alerts)
-    subj = f"Wattson AI | Tarixi analiz nəticəsi — {analysis.get('dataset_name', '')}"
-    lines = [f"{date_az(a['eventStartAt'])}" + (f" — {date_az(a['eventEndAt'])}" if a.get("eventEndAt") and a["eventEndAt"][:10] != a["eventStartAt"][:10] else "")
-             + f" · {_n(a.get('excessEnergyKwh'))} kVt·saat · {a['title']}" for a in alerts[:10]]
-    li = "".join(f'<li style="margin:0 0 6px;font-size:13px;color:#142E24">{html.escape(x)}</li>' for x in lines)
-    more = f"<p style='font-size:12.5px;color:#5B6B63'>… və daha {len(alerts) - 10} tapıntı.</p>" if len(alerts) > 10 else ""
+    sav = sum(a.get("estimatedSavingsKwh") or 0 for a in alerts)
+    name = analysis.get("dataset_name", "")
+    per = analysis.get("dataset_period") or {}
+    building = (analysis.get("building_configuration") or {}).get("name") or "—"
+    subj = f"Wattson AI | Tarixi analiz nəticəsi — {len(alerts)} tapıntı ({name})"
+    prov = (f"Yüklənmiş dataset: {name} · dövr {date_az(per.get('start'))} — {date_az(per.get('end'))} · tarixi ölçmələr. "
+            "Model: Wattson AI əsas analitik modeli (baza xətti + anomaliya aşkarlanması, retrospektiv).")
     cfg = email_config()
-    btn = f'<a href="{html.escape(live_url)}" style="display:inline-block;padding:11px 18px;border-radius:999px;background:#176B49;color:#fff;font-weight:600;text-decoration:none;font-size:14px">3D simulyasiyada araşdır</a>' if live_url else ""
+
+    def period(a: dict) -> str:
+        p = date_az(a["eventStartAt"]) + (f" — {date_az(a['eventEndAt'])}" if a.get("eventEndAt") and a["eventEndAt"][:10] != a["eventStartAt"][:10] else "")
+        return p + (f", {a['hours']}" if a.get("hours") else "")
+
+    def facts(a: dict) -> list[tuple[str, str]]:
+        f = [("Dövr", period(a)), ("Artıq istehlak", f"{_n(a.get('excessEnergyKwh'))} kVt·saat")]
+        if a.get("estimatedFinancialImpactAzn") is not None:
+            f.append(("Maliyyə təsiri", f"{_n(a['estimatedFinancialImpactAzn'], 2)} AZN"))
+        if a.get("estimatedSavingsKwh") is not None:
+            f.append(("Qənaət potensialı", f"{_n(a['estimatedSavingsKwh'])} kVt·saat" + (f" ≈ {_n(a['estimatedSavingsAzn'], 2)} AZN" if a.get("estimatedSavingsAzn") is not None else "")))
+        f.append(("Ehtimal olunan səbəb", a.get("causeHypothesis") or "—"))
+        f.append(("Tövsiyə olunan tədbir", a.get("recommendation") or "Sübutları yoxlayın və cavabdeh mühəndislə təsdiqləyin."))
+        return f
+
+    blocks = []
+    for a in items:
+        rows = "".join(f'<tr><td style="padding:3px 0;color:#5B6B63;font-size:12.5px;width:38%;vertical-align:top">{html.escape(k)}</td>'
+                       f'<td style="padding:3px 0;color:#142E24;font-size:13px;vertical-align:top">{html.escape(v)}</td></tr>' for k, v in facts(a))
+        url = links.get(a["id"])
+        link = (f'<a href="{html.escape(url)}" style="font-size:12.5px;font-weight:600;color:#176B49">Wattson Live-da həmin tarixə keç →</a>' if url else "")
+        blocks.append(f'<div style="border:1px solid #E3E8E4;border-radius:12px;padding:12px 14px;margin:0 0 10px">'
+                      f'<div style="font-size:13.5px;font-weight:700;color:#142E24;margin-bottom:6px">{html.escape(a["title"])}</div>'
+                      f'<table role="presentation" width="100%">{rows}</table><div style="margin-top:6px">{link}</div></div>')
+    more = f"<p style='font-size:12.5px;color:#5B6B63'>… və daha {len(alerts) - len(items)} tapıntı (tətbiqdə).</p>" if len(alerts) > len(items) else ""
+    btn = f'<a href="{html.escape(live_url)}" style="display:inline-block;padding:11px 18px;border-radius:999px;background:#176B49;color:#fff;font-weight:600;text-decoration:none;font-size:14px">Ən böyük tapıntını 3D simulyasiyada araşdır</a>' if live_url else ""
     body = f"""<!DOCTYPE html><html lang="az"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;background:#F4F6F3;font-family:Inter,Segoe UI,Helvetica,Arial,sans-serif"><table role="presentation" width="100%" style="padding:24px 12px"><tr><td align="center">
-<table role="presentation" width="100%" style="max-width:600px;background:#fff;border-radius:18px;border:1px solid #E3E8E4">
+<table role="presentation" width="100%" style="max-width:620px;background:#fff;border-radius:18px;border:1px solid #E3E8E4">
 <tr><td style="padding:22px 26px 14px;border-bottom:3px solid #176B49"><img src="{cfg['public_url']}/brand/wattson-logo.png" alt="" width="34" height="30" style="vertical-align:middle"> <b style="font-size:18px;color:#142E24;vertical-align:middle">WATTSON AI</b></td></tr>
 <tr><td style="padding:20px 26px"><span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#EEF5F0;color:#176B49;font-size:12px;font-weight:700">Tarixi analiz nəticəsi</span>
-<h1 style="font-size:21px;color:#142E24;margin:12px 0 6px">{len(alerts)} rəsmi tapıntı</h1>
-<p style="font-size:13.5px;color:#3D4B44;margin:0 0 12px">Dataset: {html.escape(str(analysis.get('dataset_name', '')))} · Ümumi artıq istehlak {_n(tot)} kVt·saat ≈ {_n(round_money(tot * tariff), 2)} AZN (tarif {_n(tariff, 3)} AZN/kVt·saat).
-Bunlar tarixi datasetə aid nəticələrdir, binada hazırda baş verən hadisələr deyil.</p><ul style="padding-left:18px;margin:0">{li}</ul>{more}<div style="margin-top:16px">{btn}</div></td></tr>
-<tr><td style="padding:14px 26px 22px;color:#8A968F;font-size:11.5px;border-top:1px solid #EEF1EE">Qiymətləndirmələr modelə əsaslanır və zəmanət deyil. Wattson AI · Enerjini anla. İsrafı azalt.</td></tr>
+<h1 style="font-size:21px;color:#142E24;margin:12px 0 6px">{len(alerts)} rəsmi tapıntı · {html.escape(building)}</h1>
+<p style="font-size:13.5px;color:#3D4B44;margin:0 0 8px">Ümumi artıq istehlak {_n(tot)} kVt·saat ≈ {_n(round_money(tot * tariff), 2)} AZN; qənaət potensialı {_n(sav)} kVt·saat ≈ {_n(round_money(sav * tariff), 2)} AZN (tarif {_n(tariff, 3)} AZN/kVt·saat).</p>
+<p style="font-size:12.5px;color:#5B6B63;margin:0 0 14px">Bunlar tarixi datasetə aid nəticələrdir, binada hazırda baş verən hadisələr deyil. {html.escape(prov)}</p>
+{''.join(blocks)}{more}<div style="margin-top:12px">{btn}</div></td></tr>
+<tr><td style="padding:14px 26px 22px;color:#8A968F;font-size:11.5px;border-top:1px solid #EEF1EE">Ölçmə bina səviyyəsindədir: səbəblər fərziyyədir, konkret avadanlıq nasazlığı təsdiqlənməyib. Qiymətləndirmələr modelə əsaslanır və zəmanət deyil. Keçidlər yalnız administrator girişi ilə açılır. Wattson AI · Enerjini anla. İsrafı azalt.</td></tr>
 </table></td></tr></table></body></html>"""
-    text = "\n".join(["WATTSON AI", "", f"Tarixi analiz nəticəsi: {len(alerts)} rəsmi tapıntı", *lines, "", *( [f"3D simulyasiyada araşdır: {live_url}"] if live_url else [])])
-    return subj, body, text
+    text_lines = ["WATTSON AI", "", f"Tarixi analiz nəticəsi: {len(alerts)} rəsmi tapıntı · {building}",
+                  f"Ümumi artıq istehlak {_n(tot)} kVt·saat ≈ {_n(round_money(tot * tariff), 2)} AZN", prov,
+                  "Bunlar tarixi nəticələrdir, binada hazırda baş verən hadisələr deyil.", ""]
+    for a in items:
+        text_lines += [a["title"], *[f"  {k}: {v}" for k, v in facts(a)], *([f"  Wattson Live: {links[a['id']]}"] if a["id"] in links else []), ""]
+    if live_url:
+        text_lines.append(f"3D simulyasiyada araşdır: {live_url}")
+    return subj, body, "\n".join(text_lines)
 
 
 # ------------------------------------------------------------------ delivery
@@ -472,13 +517,14 @@ def recent_counts() -> tuple[int, int]:
     return sum(1 for e in sent if now - e.get("ts", 0) < 3600), sum(1 for e in sent if now - e.get("ts", 0) < 86400)
 
 
-def gate(a: dict, settings: AlertSettings, *, admin: bool) -> str | None:
-    """Reason why an alert must NOT be e-mailed, or None when it may be."""
+def gate(a: dict, settings: AlertSettings, *, admin: bool, trusted: bool = False) -> str | None:
+    """Reason why an alert must NOT be e-mailed, or None when it may be. `trusted` = generated by the server itself
+    after a successful analysis (never by a client request); its quota is checked by reserve_completed_analysis()."""
     if not configured():
         return "not_configured"
     if not settings.email_enabled:
         return "E-poçt bildirişləri administrator tərəfindən söndürülüb."
-    if not admin:
+    if not admin and not trusted:
         return "Yalnız administrator sessiyasında yaradılan xəbərdarlıqlar e-poçtla göndərilir."
     src_on = {"historical_analysis": settings.historical_enabled, "historical_replay": settings.simulation_enabled,
               "synthetic_simulation": settings.simulation_enabled, "live_telemetry": settings.live_enabled}[a["source"]]
@@ -496,6 +542,34 @@ def gate(a: dict, settings: AlertSettings, *, admin: bool) -> str | None:
     return None
 
 
+def session_tag(session: str | None) -> str:
+    """Non-reversible tag of a visitor workspace for rate limiting (the workspace id itself is never logged)."""
+    return hashlib.sha256((session or "local").encode()).hexdigest()[:16]
+
+
+def reserve_completed_analysis(*, fingerprint: str | None, analysis_id: str, session: str | None, settings: AlertSettings) -> str | None:
+    """Atomically decide whether a completed analysis may produce an automatic e-mail and, if yes, reserve the quota.
+    Returns the suppression reason, or None (reserved). Limits: per visitor workspace, global per day, one e-mail per
+    dataset fingerprint per window, one per analysis ever."""
+    if not settings.public_auto_enabled:
+        return "Tamamlanmış analizlər üçün avtomatik e-poçt administrator tərəfindən söndürülüb."
+    now = time.time()
+    tag = session_tag(session)
+    with _lock:
+        res = [e for e in _log_entries() if e.get("status") == "reserved"]
+        if any(e.get("analysis") == analysis_id for e in res):
+            return "Bu analiz üçün e-poçt artıq göndərilib."
+        day = [e for e in res if now - e.get("ts", 0) < 86400]
+        if fingerprint and any(e.get("fp") == fingerprint and now - e.get("ts", 0) < settings.public_dedup_hours * 3600 for e in res):
+            return "Eyni dataset üçün xülasə məktubu son dövrdə artıq göndərilib."
+        if sum(1 for e in day if e.get("sess") == tag) >= settings.public_max_per_session_day:
+            return "Bu iş sahəsi üçün gündəlik avtomatik e-poçt limiti dolub."
+        if len(day) >= settings.public_max_per_day:
+            return "Avtomatik e-poçtların gündəlik ümumi limiti dolub."
+        _log({"ts": now, "at": _now(), "status": "reserved", "analysis": analysis_id, "fp": fingerprint, "sess": tag})
+    return None
+
+
 def deliver_async(store: Store, a: dict, subj: str, html_body: str, text: str, on_done: Callable[[dict], None] | None = None,
                   sync: bool = False) -> None:
     """Send in a background thread with bounded retries; the alert's deliveryStatus is updated in its store."""
@@ -503,6 +577,15 @@ def deliver_async(store: Store, a: dict, subj: str, html_body: str, text: str, o
     st = Store(path)
 
     def run():
+        s = get_settings()
+        h, d = recent_counts()
+        if not sync and (h >= s.max_per_hour or d >= s.max_per_day):
+            st.update(a["id"], deliveryStatus="suppressed", deliveryNote="E-poçt limiti dolub (saatlıq/gündəlik).")
+            return
+        if not sync and any(e.get("dedupKey") == a["dedupKey"] and e.get("status") == "sent" and time.time() - e.get("ts", 0) < s.cooldown_minutes * 60
+                            for e in _log_entries()):
+            st.update(a["id"], deliveryStatus="sent", deliveryNote="Bu xəbərdarlıq artıq göndərilib.")
+            return
         msg = build_message(subj, html_body, text)
         err = None
         for i in range(RETRIES):
@@ -527,14 +610,43 @@ def deliver_async(store: Store, a: dict, subj: str, html_body: str, text: str, o
 
     if sync:
         run()
-    else:
-        threading.Thread(target=run, daemon=True).start()
+    elif not _enqueue(run):
+        st.update(a["id"], deliveryStatus="suppressed", deliveryNote="Göndərmə növbəsi doludur; xəbərdarlıq tətbiqdə saxlanılıb.")
 
 
-def dispatch(store: Store, a: dict, *, admin: bool, session: str | None, sync: bool = False) -> dict:
+# one worker sends e-mails one after another (no burst of parallel SMTP logins, caps re-checked per mail); bounded queue
+MAX_QUEUE = 40
+_q: "queue.Queue[Callable[[], None]]" = queue.Queue(maxsize=MAX_QUEUE)
+_worker: threading.Thread | None = None
+
+
+def _enqueue(job: Callable[[], None]) -> bool:
+    global _worker
+    try:
+        _q.put_nowait(job)
+    except queue.Full:
+        return False
+    if _worker is None or not _worker.is_alive():
+        def loop():
+            while True:
+                j = _q.get()
+                try:
+                    j()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1.0)
+        _worker = threading.Thread(target=loop, daemon=True)
+        _worker.start()
+    return True
+
+
+def dispatch(store: Store, a: dict, *, admin: bool, session: str | None, sync: bool = False, trusted: bool = False) -> dict:
     """Decide and (maybe) send one alert. Returns the updated alert."""
     s = get_settings()
-    why = gate(a, s, admin=admin)
+    cur = next((x for x in store.all() if x["id"] == a["id"]), a)
+    if cur.get("deliveryStatus") == "sent" or (cur.get("deliveryStatus") == "pending" and cur.get("attempts", 0) == 0 and cur.get("deliveryNote") == "Göndərilir…"):
+        return cur                      # already sent or queued: one e-mail per unique alert
+    why = gate(a, s, admin=admin, trusted=trusted)
     if why == "not_configured":
         return store.update(a["id"], deliveryStatus="not_configured", deliveryNote="E-poçt konfiqurasiya edilməyib (SMTP məlumatları yoxdur).") or a
     if why:

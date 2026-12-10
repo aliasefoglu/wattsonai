@@ -430,6 +430,10 @@ async def _run_job(job_id: str, body: RunIn) -> None:
         if _state().get("current_dataset") == body.dataset_id:
             _set_state(active_analysis=aid, active_dataset=body.dataset_id)
         stage("finalize", "done")
+        try:   # trusted server event: never blocks or fails the analysis
+            job["notification"] = _notify_completed_analysis(res)
+        except Exception as e:  # noqa: BLE001
+            job["notification"] = {"email": "error", "note": type(e).__name__}
         job.update(status="done", phase="completed", analysis_id=aid, finished=time.time())
     except AnalysisCancelled:
         job.update(status="cancelled", phase="cancelled", finished=time.time())
@@ -1058,6 +1062,7 @@ async def ai_chat(body: ChatIn):
 _Q_ALERT = re.compile(r"(xəbərdarlıq|bildiriş|e-?poçt|email|e-mail|məktub)", re.I)
 _Q_TARIFF = re.compile(r"\btarif", re.I)
 _Q_ENG = re.compile(r"mühəndislik (analiz|model)", re.I)
+_Q_VENT = re.compile(r"ventilyasiya (göstərici|tələb|hesab)|hava sərfi", re.I)
 
 
 def _system_answer(q: str, r: dict | None) -> str | None:
@@ -1078,6 +1083,19 @@ def _system_answer(q: str, r: dict | None) -> str | None:
         t = tariff_mod.get(Path(os.fspath(WS_DIR)))
         return (f"Seçilmiş elektrik tarifi {t['azn_per_kwh']:.3f} AZN/kVt·saat ({t['qepik_per_kwh']:g} qəpik). Kateqoriya: {t['category']}. "
                 f"Status: {t['status']}. Bütün maliyyə göstəriciləri bu tariflə hesablanır; tarifi Tənzimləmələrdən dəyişmək olar.")
+    if _Q_VENT.search(ql) and r:
+        p = RUNS / r["analysis_id"] / "engineering" / "result.json"
+        v = (json.loads(p.read_text(encoding="utf-8")).get("indicators") or {}).get("ventilation") if p.exists() else None
+        if not v or v.get("required_l_s") is None:
+            return ("Ventilyasiya göstəricisi mühəndislik analizində hesablanır: 2,5 L/s × iş saatlarında orta insan sayı + 0,3 L/s·m² × ümumi sahə. "
+                    "Bu dataset üçün mühəndislik analizi hələ icra olunmayıb (Analitika → Mühəndislik analizi).")
+        def az(x: float, nd: int = 0) -> str:
+            return f"{x:,.{nd}f}".replace(",", " ").replace(".", ",")
+        area = v.get("area_m2") or 0.0
+        return (f"Sadələşdirilmiş istinad xarici hava sərfi: 2,5 L/s × {az(v['design_people'], 1)} nəfər + 0,3 L/s·m² × {az(area)} m² = "
+                f"{az(v['required_l_s'])} L/s. İnsan sayı iş günlərində 08:00–17:59 arası etibarlı müşahidələrin orta qiymətidir"
+                f"{' (' + az(v['people_hours']) + ' saat)' if v.get('people_hours') else ''}. Bu, bütün bina üçün ASHRAE 62.1 ofis dəyərləri ilə "
+                "istinad hesabıdır, standarta tam uyğunluğun sübutu deyil.")
     if _Q_ENG.search(ql) and r:
         p = RUNS / r["analysis_id"] / "engineering" / "result.json"
         if not p.exists():
@@ -1086,9 +1104,11 @@ def _system_answer(q: str, r: dict | None) -> str | None:
         e = eng.reprice(json.loads(p.read_text(encoding="utf-8")), current_tariff())
         t = e["totals"]
         c = e.get("comparison") or {}
-        return (f"Müstəqil mühəndislik modeli: {t['official']} rəsmi tapıntı, israf {t['waste_kwh']:,.0f} kVt·saat ({t['waste_pct']:.2f}%), "
-                f"qənaət {t['savings_kwh']:,.0f} kVt·saat ≈ {t['savings_azn']:,.2f} AZN. Wattson AI əsas modeli isə {c.get('wattson_findings', '—')} tapıntı, "
-                f"{c.get('wattson_excess_kwh', 0):,.0f} kVt·saat artıq istehlak göstərir. Bunlar iki ayrı metodologiyadır və bir-birinə uyğunlaşdırılmır.").replace(",", " ")
+        def az2(x: float, nd: int = 0) -> str:
+            return f"{x:,.{nd}f}".replace(",", " ").replace(".", ",")
+        return (f"Müstəqil mühəndislik modeli: {t['official']} rəsmi tapıntı, israf {az2(t['waste_kwh'])} kVt·saat ({az2(t['waste_pct'], 2)}%), "
+                f"qənaət {az2(t['savings_kwh'])} kVt·saat ≈ {az2(t['savings_azn'], 2)} AZN. Wattson AI əsas modeli isə {c.get('wattson_findings', '—')} tapıntı, "
+                f"{az2(c.get('wattson_excess_kwh', 0))} kVt·saat artıq istehlak göstərir. Bunlar iki ayrı metodologiyadır və bir-birinə uyğunlaşdırılmır.")
     return None
 
 
@@ -1638,6 +1658,66 @@ async def alerts_read_all():
     return {"updated": _alert_store().mark_read(None)}
 
 
+def _notify_completed_analysis(r: dict) -> dict:
+    """Trusted server-side event after an analysis completed successfully (also for anonymous public visitors).
+    The server alone decides: alerts are built from the validated official findings, the recipient is the fixed
+    configured operator address, and the e-mail is rate limited (per workspace, global, per dataset fingerprint, once
+    per analysis). The browser cannot trigger, address or word this e-mail."""
+    st = _alert_store()
+    created = []
+    for e in sorted([e for e in r.get("events", []) if e.get("selected")], key=lambda e: e["start"]):
+        a, new = st.upsert(_alert_from_event(r, e, "historical_analysis"))
+        if new:
+            created.append(a)
+    s = alerts_mod.get_settings()
+    meaningful = [a for a in created if alerts_mod.SEV_RANK[a["severity"]] >= alerts_mod.SEV_RANK[s.min_severity]]
+    for a in created:
+        if a not in meaningful:
+            st.update(a["id"], deliveryStatus="suppressed", deliveryNote="Xəbərdarlıq səviyyəsi minimum həddən aşağıdır.")
+    if not meaningful:
+        return {"email": None, "created": len(created), "note": "no_meaningful_findings"}
+    sid = demo.SESSION.get() if demo.ENABLED else None
+    summ = alerts_mod.new_alert(
+        source="historical_analysis", severity=max((a["severity"] for a in meaningful), key=lambda x: alerts_mod.SEV_RANK[x]),
+        title=f"Analiz xülasəsi: {len(meaningful)} rəsmi tapıntı", description=f"Dataset: {r.get('dataset_name')}",
+        dataset_id=r.get("dataset_id"), analysis_id=r["analysis_id"], finding_id=None,
+        event_start=r["dataset_period"]["start"][:10] + "T00:00:00", event_end=r["dataset_period"]["end"][:10],
+        excess_kwh=sum(a["excessEnergyKwh"] or 0 for a in meaningful), tariff=current_tariff(),
+        building=(r.get("building_configuration") or {}).get("name"), dedup_extra="summary")
+    summ["read"] = True
+    summ, new = st.upsert(summ)
+    if not new:
+        return {"email": None, "created": len(created), "note": "already_notified"}
+
+    def mark(status: str, note: str) -> dict:
+        st.update(summ["id"], deliveryStatus=status, deliveryNote=note)
+        for a in meaningful:
+            st.update(a["id"], deliveryStatus=status if status != "pending" else "suppressed",
+                      deliveryNote=note if status != "pending" else "Xülasə e-poçtuna daxil edilib.")
+        return {"email": status, "created": len(created), "note": note}
+
+    why = alerts_mod.gate(summ, s, admin=False, trusted=True)
+    if why == "not_configured":
+        return mark("not_configured", "E-poçt konfiqurasiya edilməyib (SMTP məlumatları yoxdur).")
+    if why:
+        return mark("suppressed", why)
+    why = alerts_mod.reserve_completed_analysis(fingerprint=r.get("dataset_fingerprint"), analysis_id=r["analysis_id"], session=sid, settings=s)
+    if why:
+        return mark("suppressed", why)
+    base = alerts_mod.email_config()["public_url"]
+    if s.historical_mode == "individual":           # administrator option: one e-mail per meaningful finding (bounded)
+        for a in sorted(meaningful, key=lambda a: -(a["excessEnergyKwh"] or 0))[: s.individual_max_per_analysis]:
+            alerts_mod.dispatch(st, a, admin=False, session=sid, trusted=True)
+        st.update(summ["id"], deliveryStatus="suppressed", deliveryNote="Fərdi e-poçt rejimi: tapıntılar ayrıca göndərilir.")
+        return {"email": "individual", "created": len(created)}
+    items = sorted(meaningful, key=lambda a: -(a["excessEnergyKwh"] or 0))[:10]
+    links = {a["id"]: f"{base}/live?alert={alerts_mod.make_link(sid, r['analysis_id'], a['findingId'], a['eventStartAt'], a['id'])}" for a in items}
+    subj, h, t = alerts_mod.render_summary(meaningful, r, current_tariff(), links[items[0]["id"]], links=links)
+    mark("pending", "Göndərilir…")
+    alerts_mod.deliver_async(st, summ, subj, h, t)
+    return {"email": "summary", "created": len(created)}
+
+
 class HistoricalAlertsIn(BaseModel):
     analysis_id: str
     notify: bool = True
@@ -1663,7 +1743,7 @@ async def alerts_historical(body: HistoricalAlertsIn, request: Request):
     email = None
     if body.notify and created:
         if s.historical_mode == "individual":
-            for a in meaningful[:5]:
+            for a in meaningful[: s.max_per_hour]:
                 alerts_mod.dispatch(st, a, admin=admin, session=sid)
             email = "individual"
         else:
@@ -1845,12 +1925,16 @@ async def alerts_test_email(request: Request):
 
 
 @app.get("/api/alerts/link/{token}")
-async def alerts_link(token: str):
-    """Opens an e-mail deep link: returns the finding/date it points to. On the public demo it also re-opens the
-    workspace that owns that (private) analysis — the token is random, single-purpose and expires after 14 days."""
+async def alerts_link(token: str, request: Request):
+    """Opens an e-mail deep link: returns the finding/date it points to. On the public demo a link into a visitor's
+    private workspace opens only for the administrator (token header) or for that same workspace; the link token is
+    random, single-purpose and expires after 14 days."""
     v = alerts_mod.resolve_link(token)
     if not v:
         raise HTTPException(404, "Keçid etibarsızdır və ya vaxtı bitib.")
+    if demo.ENABLED and v.get("session") and v["session"] != demo.SESSION.get() and not _is_admin(request):
+        raise HTTPException(403, "Bu keçid ziyarətçinin şəxsi analizinə aparır və yalnız administrator üçün açılır. "
+                                 "Tənzimləmələr → Bildirişlər bölməsində administrator açarını daxil edin və keçidi yenidən açın.")
     resp = JSONResponse({"analysis_id": v.get("analysis_id"), "finding_id": v.get("finding_id"), "at": v.get("at"), "alert_id": v.get("alert")})
     if demo.ENABLED and v.get("session"):
         resp.set_cookie(demo.COOKIE, v["session"], max_age=demo.WORKSPACE_S, httponly=True, samesite="lax", path="/", secure=True)

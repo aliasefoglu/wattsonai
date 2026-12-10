@@ -117,8 +117,12 @@ def test_send_cooldown_and_public_suppression(mail, tmp_path):
     tok = body.split("/live?alert=")[1].split()[0]
     link = alerts.resolve_link(tok)
     assert link["finding_id"] == "EV-ABCDEF-01" and link["analysis_id"] == "A1" and link["at"].startswith("2025-01-25")
-    alerts.dispatch(st, a, admin=True, session=None, sync=True)            # same alert again -> cooldown
-    assert len(mail) == 1 and "cooldown" in st.all()[0]["deliveryNote"]
+    alerts.dispatch(st, a, admin=True, session=None, sync=True)            # same alert again -> no second mail
+    assert len(mail) == 1 and st.all()[0]["deliveryStatus"] == "sent"
+    st2 = alerts.Store(tmp_path / "b.json")                                 # same event re-created elsewhere -> cooldown
+    b, _ = st2.upsert(_alert())
+    alerts.dispatch(st2, b, admin=True, session=None, sync=True)
+    assert len(mail) == 1 and "cooldown" in st2.all()[0]["deliveryNote"]
 
 
 def test_delivery_failure_is_bounded(mail, tmp_path, monkeypatch):
@@ -243,3 +247,124 @@ def test_engineering_frame_excludes_missing_occupancy():
         ts["occupancy"][i] = None
     df, gaps = eng.frame_from_timeseries(ts)
     assert gaps["missing_occupancy"] == 200 and gaps["hours_used"] == len(ts["ts"]) - 200 and len(df) == gaps["hours_used"]
+
+
+def test_one_email_per_unique_alert_through_the_serial_queue(mail, tmp_path):
+    st = alerts.Store(tmp_path / "a.json")
+    for i in range(3):
+        a, _ = st.upsert(_alert(finding_id=f"EV-ABCDEF-1{i}"))
+        alerts.dispatch(st, a, admin=True, session=None)          # asynchronous path (real backend)
+        alerts.dispatch(st, a, admin=True, session=None)          # same alert again: never a second mail
+    for _ in range(100):
+        if len(mail) >= 3 and all(x["deliveryStatus"] != "pending" for x in st.all()):
+            break
+        time.sleep(0.1)
+    time.sleep(1.5)
+    assert len(mail) == 3 and sorted(m["To"] for m in mail) == ["owner@example.com"] * 3
+    assert {x["deliveryStatus"] for x in st.all()} == {"sent"}
+
+
+def test_default_recipient_and_per_alert_mode(monkeypatch):
+    monkeypatch.delenv("WATTSON_ALERT_RECIPIENT", raising=False)
+    assert alerts.email_config()["recipient"] == "" and not alerts.configured()   # no built-in address: private config only
+    s = alerts.AlertSettings()
+    assert s.historical_mode == "summary" and s.email_enabled and s.public_auto_enabled
+
+
+# ------------------------------------------------------------------ trusted "analysis completed" e-mail (public visitors)
+def _result(aid="20251201-000000-aaaaaa", fp="FP1", events=None):
+    return {"analysis_id": aid, "dataset_id": "DS-" + aid[-6:], "dataset_fingerprint": fp, "dataset_name": "bina.xlsx",
+            "dataset_period": {"start": "2025-01-01T00:00", "end": "2025-12-31T23:00"},
+            "building_configuration": {"name": "A binası"}, "events": events if events is not None else [_ev(), _ev("EV-ABCDEF-02", "2025-03-03", "2025-03-05", 800)]}
+
+
+@pytest.fixture
+def api_mail(mail, tmp_path, monkeypatch):
+    import energenius.api as api
+    monkeypatch.setattr(api, "ALERTS_FILE", tmp_path / "alerts.json")
+    return api
+
+
+def _wait(pred, n=100):
+    for _ in range(n):
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_completed_analysis_sends_one_summary_to_the_fixed_recipient(api_mail, mail):
+    api = api_mail
+    out = api._notify_completed_analysis(_result())
+    assert out["email"] == "summary" and out["created"] == 2
+    assert _wait(lambda: len(mail) == 1)
+    m = mail[0]
+    assert m["To"] == "owner@example.com" and "Tarixi analiz" in m["Subject"]
+    body = m.get_body(preferencelist=("plain",)).get_content()
+    assert "25 yanvar 2025" in body and "1 234 kVt·saat" in body and "Səbəb" in body and "Tədbir" in body
+    assert body.count("/live?alert=") >= 2                                          # one Live link per finding
+    assert "A binası" in body and "bina.xlsx" in body and "hazırda baş verən hadisələr deyil" in body
+    # the same analysis completing again (or a reload) never e-mails twice
+    again = api._notify_completed_analysis(_result())
+    assert again["email"] is None and len(mail) == 1
+    # the browser endpoint for the same analysis creates nothing new either
+    st = api._alert_store()
+    assert {a["deliveryStatus"] for a in st.all() if a["findingId"]} == {"suppressed"}   # included in the summary
+
+
+def test_completed_analysis_limits(api_mail, mail):
+    api = api_mail
+    s = alerts.get_settings()
+    alerts.put_settings(s.model_copy(update={"public_max_per_session_day": 2, "public_max_per_day": 3}))
+    assert api._notify_completed_analysis(_result("20251201-000000-aaaaa1", fp="F1"))["email"] == "summary"
+    # same dataset fingerprint uploaded again -> suppressed, analysis still fine
+    r = api._notify_completed_analysis(_result("20251201-000000-aaaaa2", fp="F1"))
+    assert r["email"] == "suppressed" and "Eyni dataset" in r["note"]
+    assert api._notify_completed_analysis(_result("20251201-000000-aaaaa3", fp="F2"))["email"] == "summary"
+    r = api._notify_completed_analysis(_result("20251201-000000-aaaaa4", fp="F3"))       # 3rd from the same workspace
+    assert r["email"] == "suppressed" and "iş sahəsi" in r["note"]
+    assert _wait(lambda: len(mail) == 2) and len(mail) == 2
+
+
+def test_global_and_disabled_limits():
+    s = alerts.AlertSettings(public_max_per_session_day=5, public_max_per_day=1)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        old = alerts.EMAIL_LOG
+        alerts.EMAIL_LOG = Path(d) / "log.jsonl"
+        try:
+            assert alerts.reserve_completed_analysis(fingerprint="a", analysis_id="X1", session="s1", settings=s) is None
+            assert "ümumi" in alerts.reserve_completed_analysis(fingerprint="b", analysis_id="X2", session="s2", settings=s)
+            assert "artıq" in alerts.reserve_completed_analysis(fingerprint="c", analysis_id="X1", session="s3", settings=s)
+            off = s.model_copy(update={"public_auto_enabled": False})
+            assert "söndürülüb" in alerts.reserve_completed_analysis(fingerprint="d", analysis_id="X9", session="s4", settings=off)
+            # the workspace id itself is never written to the log
+            assert "s1" not in alerts.EMAIL_LOG.read_text()
+        finally:
+            alerts.EMAIL_LOG = old
+
+
+def test_no_email_without_meaningful_findings_or_configuration(api_mail, mail, monkeypatch):
+    api = api_mail
+    assert api._notify_completed_analysis(_result(events=[]))["note"] == "no_meaningful_findings"
+    monkeypatch.setenv("WATTSON_EMAIL_ENABLED", "false")
+    assert api._notify_completed_analysis(_result("20251201-000000-bbbbbb"))["email"] == "not_configured"
+    assert mail == []
+
+
+def test_public_visitor_cannot_send_or_address_email(api_mail, mail):
+    r = client.post("/api/alerts/test-email", headers=PUBLIC)
+    assert r.status_code == 403
+    r = client.put("/api/alerts/settings", headers=PUBLIC, json=alerts.AlertSettings().model_dump())
+    assert r.status_code == 403
+    assert "recipient" not in alerts.AlertSettings.model_fields                # the recipient is not a client setting
+
+
+def test_visitor_link_requires_admin_on_public_demo(api_mail, mail, monkeypatch):
+    api = api_mail
+    monkeypatch.setattr(api.demo, "ENABLED", True)
+    monkeypatch.setenv("WATTSON_ADMIN_TOKEN", "t" * 32)
+    tok = alerts.make_link("visitor-session-1", "A1", "EV-ABCDEF-01", "2025-01-25T08:00:00", "AL-000000000000")
+    assert client.get(f"/api/alerts/link/{tok}").status_code == 403
+    ok = client.get(f"/api/alerts/link/{tok}", headers={"x-wattson-admin": "t" * 32})
+    assert ok.status_code == 200 and ok.json()["at"].startswith("2025-01-25") and ok.json()["finding_id"] == "EV-ABCDEF-01"

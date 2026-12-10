@@ -97,6 +97,96 @@ def noise_sd(s):
     if len(v) < 4: return np.nan
     return 1.4826 * np.median(np.abs(np.diff(v))) / np.sqrt(2)
 
+def nonwork_day_key(d):
+    """Operational non-working day of every hour (calendar convention of the main pipeline, features.py):
+    23:00 belongs to the night that ends on the next morning, so the 23:00 hour before a weekend/holiday is the
+    first hour of that non-working day and the 23:00 hour of its last day already belongs to the next working day.
+    Grouping by calendar date instead split every weekend into a 1-hour "Friday" plus 23-hour days."""
+    key = d.date.where(d.h != 23, d.date + pd.Timedelta(days=1))
+    return key.where(key <= d.date.max(), d.date)
+
+
+def diff_mad_sigma(values):
+    """Robust noise of an ordered daily series from its day-to-day differences:
+    sigma = 1.4826 · MAD(diff) / sqrt(2). Returns (sigma, note). sigma is None when it cannot be estimated reliably."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    if len(v) < 8:
+        return None, 'too_few_days'
+    diff = np.diff(v)
+    mad = float(np.median(np.abs(diff - np.median(diff))))
+    if mad > 0:
+        return mad * 1.4826 / np.sqrt(2), 'mad'
+    sd = float(np.std(diff, ddof=1))        # conservative fallback: plain standard deviation of the differences
+    return (sd / np.sqrt(2), 'std_fallback') if sd > 0 else (None, 'zero_variance')
+
+
+EP_START, EP_EXTEND, EP_MIN_OBS = 3.0, 2.0, 2   # episode start ≥3σ, boundaries extended while ≥2σ, ≥2 observations
+
+
+def nonwork_episodes(add, sigma):
+    """Episodes in the ORDERED sequence of eligible non-working days (continuity = consecutive in that sequence;
+    the working days between two weekends are not part of the sequence and never carry episode energy).
+    A run starts at additional excess ≥ 3σ, is extended on both sides while ≥ 2σ and needs ≥ 2 observations.
+    Runs cannot overlap: a seed already inside a run is skipped. Returns [(first index, last index)]."""
+    a = np.asarray(add, float)
+    n = len(a)
+    hi = a >= EP_START * sigma
+    lo = a >= EP_EXTEND * sigma
+    out, i = [], 0
+    while i < n:
+        if not hi[i]:
+            i += 1
+            continue
+        s, e = i, i
+        while s - 1 >= 0 and lo[s - 1] and (not out or s - 1 > out[-1][1]):
+            s -= 1
+        while e + 1 < n and lo[e + 1]:
+            e += 1
+        if e - s + 1 >= EP_MIN_OBS:
+            out.append((s, e))
+        i = e + 1
+    return out
+
+
+def nonwork_ledger(d):
+    """Daily allocation ledger of non-working-day excess (one owner per kWh).
+    daily_excess = Σ actual − Σ theoretical over the day's non-working hours (hourly data: kWh per hour).
+    Only COMPLETE days (all 24 hourly intervals present) are eligible for the ordinary level, the noise and the
+    episodes; incomplete days are never treated as 24-hour observations and keep all their excess in the
+    year-round finding. Returns (ledger DataFrame indexed by day, info dict)."""
+    nw = d[~d.workday]
+    key = nonwork_day_key(nw)
+    g = nw.groupby(key)
+    L = pd.DataFrame({'excess': g.artiq.sum(), 'hours': g.size(), 'T': g['T'].mean()}).sort_index()
+    L['complete'] = L.hours >= 24
+    L['weekday_holiday'] = [dd.dayofweek < 5 for dd in L.index]
+    L['episode'] = None
+    L['additional'] = np.nan
+    L['episode_kwh'] = 0.0
+    el = L[L.complete]
+    info = {'days': int(len(L)), 'complete_days': int(len(el)), 'incomplete_days': int((~L.complete).sum()),
+            'total_excess_kwh': float(L.excess.sum()), 'ordinary_level_kwh': None, 'sigma_kwh': None,
+            'sigma_method': None, 'episodes_available': False}
+    if len(el) == 0:
+        info['sigma_method'] = 'no_complete_days'
+        return L, info
+    ordinary = float(np.median(el.excess.values))
+    sigma, how = diff_mad_sigma(el.excess.values)
+    info.update(ordinary_level_kwh=ordinary, sigma_kwh=sigma, sigma_method=how)
+    add = el.excess - ordinary
+    L.loc[el.index, 'additional'] = add
+    if sigma is None:
+        return L, info
+    info['episodes_available'] = True
+    ref = max(ordinary, 0.0)             # never allocate more than the measured excess when the median is negative
+    for k, (a, b) in enumerate(nonwork_episodes(add.values, sigma)):
+        days = el.index[a:b + 1]
+        L.loc[days, 'episode'] = k
+        L.loc[days, 'episode_kwh'] = np.maximum(0.0, L.loc[days, 'excess'] - ref)
+    return L, info
+
+
 def robust_sd(x):
     x = np.asarray(x, float); x = x[~np.isnan(x)]
     if len(x) < 3: return np.nan
@@ -230,7 +320,7 @@ def auto_fit(df):
         d = predict(df, P)
         bad = set()
         for r in detect(d):
-            if r['kind'] != 'nonwork_all':
+            if r['kind'] not in ('nonwork_all', 'nonwork_ep'):   # non-working days never enter the workday fit
                 bad |= set(r['days'])
         bad = _limit_exclusion(d, bad)
         new = ~df.date.isin(bad)
@@ -313,34 +403,23 @@ def detect(d):
     # --- qeyri-iş günləri
     nw = d[~d.workday]
     if len(nw):
-        s = nw.groupby('date').artiq.sum()
+        L, linfo = nonwork_ledger(d)
+        s = L.excess
         night = wd[wd.h.between(0, 4)].groupby('date').artiq.sum()
         sd_n = noise_sd(night) / np.sqrt(5) * np.sqrt(24)   # 24 saatlıq gün üçün gözlənilən səs-küy
         med = float(np.median(s))
+        theo_day = nw.groupby(nonwork_day_key(nw)).teorik.sum()
         # (a) bütün il boyu davam edən: qeyri-iş günlərinin medianı 0-dan əhəmiyyətli böyükdürsə
-        if med > 2 * sd_n / np.sqrt(len(s)) and med > 0.02 * nw.groupby('date').teorik.sum().median():
+        if med > 2 * sd_n / np.sqrt(len(s)) and med > 0.02 * theo_day.median():
+            # ledger: the year-round finding owns everything that no episode owns
             rows.append(dict(kind='nonwork_all', band='qeyri-iş günü', start=s.index.min(), end=s.index.max(),
-                             days=list(s.index), waste=float(s.sum()), level=med, series=s))
-            base = med
-        else:
-            base = 0.0
-        # (b) adi qeyri-iş günündən də yuxarı epizodlar (ən az 2 ardıcıl qeyri-iş günü)
-        s2 = s - base
-        sd2 = noise_sd(s2)
-        # təqvimdə ardıcıl qeyri-iş günləri (aralarında iş günü yoxdursa) eyni blokdur
-        # qeyri-iş günləri həftələrlə ayrılır: sürüşkən pəncərə yox, tək gün ≥3σ, kənarlar ≥2σ
-        for a, b, seg in _runs(s2, 0.0, sd2, min_days=2, k_ext=2.0, windows=False):
-            rows.append(dict(kind='nonwork_ep', band='qeyri-iş günü', start=a, end=b, days=list(seg.index), waste=float(seg.sum()), series=seg))
-        # AUDIT FIX: on episode days the year-round finding may only count its typical level (base), the episode
-        # counts the rest — otherwise the same kWh would be counted twice.
-        nwa = next((r for r in rows if r['kind'] == 'nonwork_all'), None)
-        if nwa is not None:
-            ep_days = {dd for r in rows if r['kind'] == 'nonwork_ep' for dd in r['days']}
-            ser = nwa['series'].copy()
-            for dd in ep_days:
-                if dd in ser.index:
-                    ser.loc[dd] = min(float(ser.loc[dd]), base)
-            nwa['series'] = ser; nwa['waste'] = float(ser.sum())
+                             days=list(s.index), waste=float((s - L.episode_kwh).sum()), level=linfo['ordinary_level_kwh'],
+                             series=(s - L.episode_kwh), ledger=L, ledger_info=linfo))
+        # (b) adi qeyri-iş günündən yuxarı epizodlar: only the part above the ordinary level belongs to the episode
+        for k in sorted(L.episode.dropna().unique()):
+            seg = L.loc[L.episode == k, 'episode_kwh']
+            rows.append(dict(kind='nonwork_ep', band='qeyri-iş günü', start=seg.index.min(), end=seg.index.max(),
+                             days=list(seg.index), waste=float(seg.sum()), series=seg, ledger=L))
     # --- iş saatlarından kənar zolaqlar eyni vaxtda artıbsa → "bütün gün"
     off = [r for r in rows if r['kind'] == 'workday' and r['band'] in ('axşam', 'səhər tezdən', 'gecə')]
     used = set()
@@ -357,10 +436,8 @@ def detect(d):
             by_band = {}
             for g in grp: by_band[g['band']] = by_band.get(g['band'], 0) + g['waste']
             top_band, top_w = max(by_band.items(), key=lambda kv: kv[1])
-            st = min(g['start'] for g in grp); en = max(g['end'] for g in grp)
-            for k, q in enumerate(list(out)):
-                if q['kind'] == 'nonwork_ep' and q['start'] >= st and q['end'] <= en:
-                    grp.append(q); out.remove(q)
+            # non-working-day episodes stay independent findings (they own non-working hours only, the
+            # off-hours group owns working-day hours only: no kWh is shared)
             ser = pd.concat([g['series'] for g in grp]).groupby(level=0).sum().sort_index()
             tot_w = float(ser.sum())
             if top_w >= 0.7 * tot_w:
@@ -383,19 +460,44 @@ def detect(d):
         r['rel'] = rel
         if r['waste'] >= min_w and (rel >= MIN_REL or r['kind'] == 'nonwork_all'):
             keep.append(r)
+    kept_ids = {id(r) for r in keep}
+    return_episode_energy(keep, [r for r in out if r['kind'] == 'nonwork_ep' and id(r) not in kept_ids])
     return keep
+
+
+def return_episode_energy(kept, dropped):
+    """A non-working-day episode that is not reported gives its kWh back to the year-round finding,
+    so a rejected episode never makes energy disappear from the ledger."""
+    nwa = next((r for r in kept if r['kind'] == 'nonwork_all'), None)
+    if nwa is None or not dropped:
+        return
+    ser = nwa['series'].copy()
+    for r in dropped:
+        ser = ser.add(r['series'], fill_value=0.0)
+    nwa['series'] = ser.sort_index(); nwa['waste'] = float(nwa['series'].sum())
 
 def _band_theo(d, r):
     """Tapıntının aid olduğu saatlarda teorik istehlakın cəmi (nisbi ölçü üçün)."""
+    if r['kind'] in ('nonwork_all', 'nonwork_ep'):
+        return float(_nonwork_hours(d, r['days']).teorik.sum())
     x = d[d.date.isin(r['days'])]
     if r['kind'] == 'workday': x = x[x.workday & (x.band == r['band'])]
-    elif r['kind'] in ('nonwork_all', 'nonwork_ep'): x = x[~x.workday]
     else: x = x[~(x.workday & (x.band == 'iş saatları'))]
     return float(x.teorik.sum())
+
+def _nonwork_hours(d, days):
+    """Non-working hours of the given operational non-working days."""
+    nw = d[~d.workday]
+    return nw[nonwork_day_key(nw).isin(set(days))]
 
 def signature(d, r):
     """Səbəb imzası: mövsüm, başlanğıc saatı, trend."""
     days = r['days']
+    if r['kind'] in ('nonwork_all', 'nonwork_ep'):
+        # episode temperature: mean over all the episode's non-working hours (= mean of the daily means for
+        # complete 24-hour days), i.e. only the days that carry the episode energy
+        y = _nonwork_hours(d, days)
+        return dict(T=float(y['T'].mean()), act=y.kwh.mean(), th=y.teorik.mean())
     x = d[d.date.isin(days)]
     T = float(x['T'].mean())
     info = dict(T=T)
@@ -433,16 +535,18 @@ def classify(d, r):
     if r['kind'] == 'nonwork_all':
         return i, 'Həftəsonu/bayramda "boş bina" rejimi tətbiq olunmur (BMS cədvəli)', 'rule', 'S1 Təqvim → BMS', 'Hamısı'
     if r['kind'] == 'nonwork_ep':
-        ser = r['series']
-        hol = ser[[dd.dayofweek < 5 for dd in ser.index]]         # həftəiçinə düşən bayram günləri
-        hol_share = hol.clip(lower=0).sum() / max(ser.clip(lower=0).sum(), 1e-9)
+        # priority: (1) weekday holidays carry ≥40% of the allocated episode kWh, (2) mean T > 18 °C, (3) < 12 °C
+        ser = r['series'].clip(lower=0)
+        tot = float(ser.sum())
+        hol_share = float(ser[[dd.dayofweek < 5 for dd in ser.index]].sum()) / tot if tot > 0 else 0.0
+        i['holiday_share'] = hol_share
         if hol_share >= 0.4:
-            return i, 'Bayram günləri BMS təqviminə daxil edilməyib, avadanlıq iş rejimində qalıb', 'rule', 'S1 Təqvim → BMS', 'AHU/VAV, işıq'
+            return i, 'Bayram günləri BMS təqviminə daxil edilməyib', 'rule', 'S1 Təqvim → BMS', 'AHU/VAV, işıq'
         if season == 'cool':
-            return i, 'Soyutma qeyri-iş günlərində də iş rejimində qalıb', 'rule', 'S2 Qoruyucu qayda', 'Çiller/VRF'
+            return i, 'Soyutma qeyri-iş günlərində də işləyir', 'rule', 'S2 Qoruyucu qayda', 'Çiller/VRF'
         if season == 'heat':
             return i, 'Qeyri-iş günlərində isitmə/qızdırıcılar qənaət rejiminə keçmir', 'rule', 'S2 Qoruyucu qayda', 'Fərdi qızdırıcılar, isitmə nasosları'
-        return i, 'Qeyri-iş günlərində əlavə yük (cədvəl/rejim)', 'rule', 'S1 Təqvim → BMS', 'Ümumi'
+        return i, 'Qeyri-iş günlərində adi səviyyədən yuxarı əlavə yük (cədvəl/rejim fərziyyəsi)', 'rule', 'S1 Təqvim → BMS', 'Ümumi'
     if r['kind'] == 'allday' or r['band'] in ('gecə', 'səhər tezdən', 'axşam'):
         if season == 'heat':
             return i, 'İsitmə/qızdırıcılar gecə və boş saatlarda qənaət rejiminə keçmir', 'fault', 'S3 AI nəzarətçi', 'Fərdi qızdırıcılar, isitmə nasosları'

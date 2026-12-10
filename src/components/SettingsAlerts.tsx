@@ -92,6 +92,13 @@ export function NotificationSettingsCard() {
       setMsg({ tone: 'error', text: (e as Error).message })
     }
   }
+  const [pendingLink] = useState(() => {
+    try {
+      return sessionStorage.getItem('wattson-link-pending')
+    } catch {
+      return null
+    }
+  })
   useEffect(() => {
     void load()
   }, [])
@@ -153,6 +160,7 @@ export function NotificationSettingsCard() {
         <Toggle label="E-poçt bildirişləri" checked={s.email_enabled} onChange={(v) => set({ email_enabled: v })} disabled={!em.configured} hint={!em.configured ? 'Əvvəlcə server tərəfində SMTP məlumatlarını təyin edin (README).' : undefined} />
         <Toggle label="Tarixi analiz xəbərdarlıqları" checked={s.historical_enabled} onChange={(v) => set({ historical_enabled: v })} />
         <Toggle label="Simulyasiya xəbərdarlıqları (tarixi təkrar və demo ssenarilər)" checked={s.simulation_enabled} onChange={(v) => set({ simulation_enabled: v })} />
+        <Toggle label="Tamamlanmış analizdən avtomatik xülasə e-poçtu (ictimai ziyarətçilər daxil, limitlə)" checked={s.public_auto_enabled ?? true} onChange={(v) => set({ public_auto_enabled: v })} hint={`Hər iş sahəsi üçün gündə ən çox ${s.public_max_per_session_day ?? 2}, ümumilikdə ${s.public_max_per_day ?? 15}; eyni dataset ${s.public_dedup_hours ?? 24} saatda bir dəfə.`} />
         <Toggle label="Canlı monitorinq xəbərdarlıqları" checked={s.live_enabled} onChange={(v) => set({ live_enabled: v })} disabled hint="Real telemetriya mənbəyi qoşulmayıb — bu növ xəbərdarlıq yaradılmır." />
         <div className="grid gap-2 pt-1 sm:grid-cols-3">
           <label className="block">
@@ -171,7 +179,7 @@ export function NotificationSettingsCard() {
             <span className="label">Tarixi analiz e-poçtu</span>
             <select className="input mt-1" value={s.historical_mode} onChange={(e) => set({ historical_mode: e.target.value as AlertSettings['historical_mode'] })}>
               <option value="summary">Bir xülasə məktubu</option>
-              <option value="individual">Fərdi (ən çox 5)</option>
+              <option value="individual">Hər tapıntı üçün ayrıca məktub (ən çox {s.individual_max_per_analysis ?? 5})</option>
             </select>
           </label>
         </div>
@@ -186,7 +194,7 @@ export function NotificationSettingsCard() {
       </div>
       {!admin && (
         <p className="mt-2 text-[11.5px] text-slate-2">
-          Parametrləri yalnız administrator dəyişə bilər. İctimai ziyarətçilər e-poçt göndərə və alıcını dəyişə bilməz; onların xəbərdarlıqları yalnız bu brauzerdəki bildiriş mərkəzində görünür.
+          Parametrləri yalnız administrator dəyişə bilər. İctimai ziyarətçilər e-poçt göndərə, alıcını və ya məzmunu dəyişə bilməz. Tamamlanmış analizin xülasəsi server tərəfindən, limitlərlə, yalnız layihə operatorunun sabit ünvanına göndərilə bilər.
         </p>
       )}
       <div className="mt-3 border-t border-line pt-3">
@@ -199,6 +207,27 @@ export function NotificationSettingsCard() {
         </label>
         <p className="mt-1 text-[11.5px] text-slate-2">Status: {admin ? 'administrator' : 'ictimai ziyarətçi'}.</p>
       </div>
+      {pendingLink && (
+        <div className="mt-3">
+          <Notice tone="warn">
+            E-poçt keçidi ziyarətçinin şəxsi analizinə aparır və yalnız administrator üçün açılır. Administrator açarını tətbiq edin, sonra{' '}
+            <a
+              className="font-medium text-brand underline"
+              href={`/live?alert=${encodeURIComponent(pendingLink)}`}
+              onClick={() => {
+                try {
+                  sessionStorage.removeItem('wattson-link-pending')
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              keçidi yenidən açın
+            </a>
+            .
+          </Notice>
+        </div>
+      )}
       {msg && (
         <div className="mt-3">
           <Notice tone={msg.tone}>{msg.text}</Notice>

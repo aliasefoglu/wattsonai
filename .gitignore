@@ -36,3 +36,13 @@ legacy/
 # editor / manual backups
 *.bak
 *.orig
+
+# internal development log (kept locally, CHANGELOG.md is the public history)
+DEVELOPMENT_PROGRESS.md
+
+# video production renders and archives (large binaries)
+video-production/
+*.mp4
+*.mov
+*.zip
+*.pkl

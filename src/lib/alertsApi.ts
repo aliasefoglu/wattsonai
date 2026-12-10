@@ -59,6 +59,11 @@ export interface AlertSettings {
   historical_mode: 'summary' | 'individual'
   max_per_hour: number
   max_per_day: number
+  public_auto_enabled?: boolean
+  public_max_per_session_day?: number
+  public_max_per_day?: number
+  public_dedup_hours?: number
+  individual_max_per_analysis?: number
 }
 
 export interface AlertSettingsResponse {

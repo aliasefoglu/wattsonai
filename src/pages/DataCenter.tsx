@@ -269,6 +269,9 @@ function DropZone({ onFile, busy }: { onFile: (f: File) => void; busy: boolean }
         </FilePicker>
       )}
       <p className="mt-5 text-[13px] text-muted">Excel (.xlsx, .xls) və ya CSV · fayl yalnız lokal serverdə emal olunur</p>
+      <p className="mx-auto mt-1.5 max-w-[560px] text-[12px] text-muted">
+        Analiz tamamlananda layihə operatoruna tapıntıların qısa xülasəsi (tarixlər, kVt·saat, AZN) e-poçtla göndərilə bilər. Faylın özü və şəxsi məlumatlar göndərilmir.
+      </p>
     </div>
   )
 }

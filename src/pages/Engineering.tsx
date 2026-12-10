@@ -50,9 +50,14 @@ interface EngResult {
     eui_vs_benchmark_pct: number | null
     benchmark_note: string
     occupant_heat: { sensible_w: number; latent_w: number; total_w: number; mean_work_people: number; thermal_kw_work_hours: number; cooling_electric_kw_equiv: number; note: string }
-    ventilation: { l_s_person: number; l_s_m2: number; design_people: number; required_l_s: number | null; note: string }
+    ventilation: { l_s_person: number; l_s_m2: number; design_people: number; people_basis?: string; people_hours?: number; area_m2?: number | null; people_l_s?: number; area_l_s?: number | null; required_l_s: number | null; note: string }
     efficiency: { cop_reference: number; heating_slope_kwh_per_c_person: number; cooling_slope_kwh_per_c_person: number; base_heating_slope_kwh_per_c: number; base_cooling_slope_kwh_per_c: number; note: string }
   }
+  nonwork_accounting?: {
+    days: number; complete_days: number; incomplete_days: number; total_eligible_excess_kwh: number; ordinary_level_kwh: number | null; sigma_kwh: number | null
+    sigma_method: string | null; episodes_available: boolean; year_round_kwh: number | null; year_round_id: string | null; episodes_kwh: number; episode_ids: string[]
+    balanced: boolean; imbalance_kwh?: number; recoverable_share: number; rule: string
+  } | null
   comparison: { wattson_findings: number; engineering_findings: number; wattson_excess_kwh: number; engineering_waste_kwh: number; overlap_days: number; wattson_days: number; engineering_days: number; jaccard: number | null; note: string } | null
   assumptions: { topic: string; text: string }[]
   audit: { topic: string; before: string; fix: string }[]
@@ -119,7 +124,7 @@ function Findings({ rows }: { rows: EngFinding[] }) {
                       ))}
                     </div>
                     <div className="mt-2">
-                      <Link to={`/live?at=${f.start}T${(f.hours.slice(0, 5) || '08:00')}&scenario=replay`} className="text-[12px] font-medium text-brand hover:underline">
+                      <Link to={`/live?at=${f.start}T${/^\d\d:\d\d/.test(f.hours) ? f.hours.slice(0, 5) : '12:00'}&scenario=replay`} className="text-[12px] font-medium text-brand hover:underline">
                         3D simulyasiyada göstər (tarixi təkrar)
                       </Link>
                     </div>
@@ -218,6 +223,18 @@ function EngineeringInner() {
           <Card title={`Rəsmi tapıntılar (${r.findings.length} / ən çox 25)`} subtitle={`${period(r.period.start, r.period.end)} · istifadə olunan saatlar ${num(r.data.hours_used)} / ${num(r.data.hours_total)}`} pad={false}>
             <div className="px-4 py-2">{r.findings.length ? <Findings rows={r.findings} /> : <p className="py-4 text-[13px] text-slate">Müstəqil model əhəmiyyətli israf dövrü tapmadı.</p>}</div>
           </Card>
+          {r.nonwork_accounting && (
+            <Card title="Qeyri-iş günləri: enerji bölgüsü" subtitle="Hər kVt·saatın bir sahibi var: epizodlar yalnız adi səviyyədən yuxarı hissəni, il boyu tapıntı qalanını sayır" actions={<Prov kind="model" />}>
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-[12.5px]">
+                <dt className="text-slate">Qeyri-iş günlərinin ümumi artığı ({r.nonwork_accounting.days} gün, {r.nonwork_accounting.complete_days} tam)</dt><dd className="num font-semibold">{num(r.nonwork_accounting.total_eligible_excess_kwh)} kVt·saat</dd>
+                <dt className="text-slate">İl boyu tapıntı {r.nonwork_accounting.year_round_id ?? ''}</dt><dd className="num">{r.nonwork_accounting.year_round_kwh != null ? `${num(r.nonwork_accounting.year_round_kwh)} kVt·saat` : '—'}</dd>
+                <dt className="text-slate">Epizodlar {r.nonwork_accounting.episode_ids.join(', ')}</dt><dd className="num">{num(r.nonwork_accounting.episodes_kwh)} kVt·saat</dd>
+                <dt className="text-slate">Adi qeyri-iş günü artığı (median) / səs-küy σ</dt><dd className="num">{r.nonwork_accounting.ordinary_level_kwh != null ? num(r.nonwork_accounting.ordinary_level_kwh, 1) : '—'} / {r.nonwork_accounting.sigma_kwh != null ? num(r.nonwork_accounting.sigma_kwh, 1) : '—'} kVt·saat/gün</dd>
+                <dt className="text-slate">Balans yoxlaması</dt><dd>{r.nonwork_accounting.balanced ? 'Uyğundur' : r.nonwork_accounting.year_round_id ? `Uyğunsuzluq ${num(r.nonwork_accounting.imbalance_kwh ?? 0, 1)} kVt·saat` : 'İl boyu tapıntı yoxdur'}</dd>
+              </dl>
+              <p className="mt-3 text-[11.5px] text-slate">{r.nonwork_accounting.rule}{r.nonwork_accounting.episodes_available ? '' : ' Bu dataset üçün σ etibarlı hesablana bilmədi — epizod aşkarlanması əlçatan deyil.'}</p>
+            </Card>
+          )}
           {r.comparison && (
             <Card title="Wattson AI modeli ilə müqayisə" subtitle="İki müstəqil metodologiya — nəticələr bir-birinə uyğunlaşdırılmır">
               <div className="grid gap-3 sm:grid-cols-3">
@@ -236,7 +253,12 @@ function EngineeringInner() {
                 <dt className="text-slate">İş saatlarında orta insan sayı</dt><dd className="num">{num(r.indicators.occupant_heat.mean_work_people)}</dd>
                 <dt className="text-slate">İnsanlardan istilik yükü</dt><dd className="num">{num(r.indicators.occupant_heat.thermal_kw_work_hours, 1)} kW (istilik)</dd>
                 <dt className="text-slate">Soyutmada elektrik ekvivalenti (COP {r.indicators.efficiency.cop_reference})</dt><dd className="num">{num(r.indicators.occupant_heat.cooling_electric_kw_equiv, 1)} kW</dd>
-                <dt className="text-slate">Ventilyasiya tələbi ({r.indicators.ventilation.l_s_person} L/s·nəfər + {r.indicators.ventilation.l_s_m2} L/s·m²)</dt><dd className="num">{r.indicators.ventilation.required_l_s != null ? `${num(r.indicators.ventilation.required_l_s)} L/s` : '—'}</dd>
+                <dt className="text-slate">İstinad xarici hava sərfi (sadələşdirilmiş, ASHRAE 62.1 ofis dəyərləri)</dt><dd className="num font-semibold">{r.indicators.ventilation.required_l_s != null ? `${num(r.indicators.ventilation.required_l_s)} L/s` : '—'}</dd>
+                <dt className="pl-3 text-[11.5px] text-slate-2">
+                  = {r.indicators.ventilation.l_s_person} L/s × {num(r.indicators.ventilation.design_people, 1)} nəfər + {r.indicators.ventilation.l_s_m2} L/s·m² × {r.indicators.ventilation.area_m2 != null ? num(r.indicators.ventilation.area_m2) : num(r.indicators.area_m2 ?? 0)} m²
+                  {r.indicators.ventilation.people_l_s != null && ` = ${num(r.indicators.ventilation.people_l_s)} + ${num(r.indicators.ventilation.area_l_s ?? 0)}`}
+                  {r.indicators.ventilation.people_basis && <div>İnsan sayı: {r.indicators.ventilation.people_basis}{r.indicators.ventilation.people_hours ? ` (${num(r.indicators.ventilation.people_hours)} saat)` : ''}</div>}
+                </dt><dd />
                 <dt className="text-slate">İsitmə meyli (adam başına)</dt><dd className="num">{num(r.indicators.efficiency.heating_slope_kwh_per_c_person, 4)} kVt·saat/°C</dd>
                 <dt className="text-slate">Soyutma meyli (adam başına)</dt><dd className="num">{num(r.indicators.efficiency.cooling_slope_kwh_per_c_person, 4)} kVt·saat/°C</dd>
                 <dt className="text-slate">Sabit yük meylləri (isitmə / soyutma)</dt><dd className="num">{num(r.indicators.efficiency.base_heating_slope_kwh_per_c, 2)} / {num(r.indicators.efficiency.base_cooling_slope_kwh_per_c, 2)} kVt·saat/°C</dd>
