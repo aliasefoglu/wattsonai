@@ -43,6 +43,28 @@ def _event_compact(e: dict) -> dict:
             "fərziyyə": e["hypothesis"]["cause"][:110]}
 
 
+def v2_facts(res: dict) -> dict:
+    """Wattson Intelligence V2 facts, read only from the stored V2 result (the model never computes them)."""
+    v = res.get("intelligence") or {}
+    if v.get("status") != "ok":
+        return {"vəziyyət": "V2 nəticəsi bu analizdə mövcud deyil", "səbəb": v.get("reason") or v.get("status")}
+    tot = v["totals"]
+    sv = v["savings"]["scenarios"]
+    return {"versiya": v["engine_version"], "rəsmi_tapıntı_sayı": len(v["official_findings"]),
+            "rəsmi_artıq_kVt_saat": _r(tot["official_kwh"], 0), "təkrarlanan_israf_kVt_saat": _r(tot["recurring_kwh"], 0),
+            "müvəqqəti_anomaliya_kVt_saat": _r(tot["temporary_kwh"], 0),
+            "tapıntılar": [{"id": e["fid"], "dövr": f"{e['start']}..{e['end']}", "hissə": e["daypart"], "kateqoriya": e["category_label"],
+                            "artıq_kVt_saat": _r(e["excess_kwh"], 0), "etibar": e["confidence"]["level"],
+                            "etibar_səbəbi": e["confidence"]["summary"][:160], "səbəb_ehtimalı": e["cause"]["text"][:160]}
+                           for e in sorted(v["official_findings"], key=lambda e: e["rank"])[:10]],
+            "səbəbi_olan_artımlar": {"say": v["explained_increases"]["count"],
+                                     "izah_olunan_kVt_saat": _r(v["explained_increases"]["total_explained_kwh"], 0)},
+            "qənaət_ssenariləri": {s["label"]: {"icra_faizi": s["implementation_rate"], "kVt_saat": _r(s["energy_saving_kwh"], 0),
+                                                "AZN": _r(s["money_saving_azn"], 2) if s["money_saving_azn"] is not None else None}
+                                   for s in sv.values()},
+            "qeyd": "V2 V1 ilə yanaşı işləyir; etibar ehtimal faizi deyil; səbəblər ehtimaldır və yoxlanılmalıdır."}
+
+
 def overview(res: dict) -> dict:
     k = res["kpis"]
     sel = sorted([e for e in res["events"] if e["selected"]], key=lambda e: -e["excess_kwh"])
@@ -222,7 +244,7 @@ def quality_facts(res: dict) -> dict:
 # Data topics the assistant may request. This allowlist is the whole interface between the language model and the
 # analytics: the model can only name topics and periods; every value is computed by the deterministic functions above.
 TOPICS = ["ümumi_xülasə", "tapıntılar", "qənaət", "avadanlıq", "metodologiya", "məlumat_keyfiyyəti",
-          "qeyri_iş_günləri", "rəqəmsal_əkiz", "daxili_temperatur", "səhifələr", "proqnoz"]
+          "qeyri_iş_günləri", "rəqəmsal_əkiz", "daxili_temperatur", "səhifələr", "proqnoz", "v2_mühərrik"]
 
 _TOPIC_SIGNALS = {
     "ümumi_xülasə": r"umumi istehlak|illik istehlak|umumi enerji|ne qeder enerji|xulase|statistika|umumi veziyyet|neticeler",
@@ -235,6 +257,7 @@ _TOPIC_SIGNALS = {
     "rəqəmsal_əkiz": r"rəqəmsal|reqemsal|ekiz|twin|mertebe|otaq",
     "proqnoz": r"proqnoz|forecast|gelecek (hefte|ay|gun)|novbeti (hefte|ay|gun|iki hefte)|sabah|yaxin gunler",
     "səhifələr": r"sehife|bolme|menyu|harda tap|harada tap|hara bax|hansi sehife|panel",
+    "v2_mühərrik": r"\bv2\b|intelligence|tekrarlanan israf|sebebi olan|izah olunan artim|plasebo|placebo|tebii eksperiment|erken basla|gec dayan|ssenari",
 }
 
 
@@ -334,6 +357,8 @@ def assemble_context(plan: dict, res: dict | None, page: str | None, page_state:
         ctx["pages"] = PAGES
     if "proqnoz" in t:
         ctx["proqnoz"] = forecast_facts(res)
+    if "v2_mühərrik" in t:
+        ctx["v2_mühərrik"] = v2_facts(res)
     if "rəqəmsal_əkiz" in t:
         ctx["rəqəmsal_əkiz"] = {"konfiqurasiya": res["building_configuration"],
                                 "qeyd": "Otaq sahələri, otaq istehlakı, daxili temperatur və avadanlıq cədvəlləri SİMULYASİYADIR. "
@@ -354,7 +379,7 @@ def assemble_context(plan: dict, res: dict | None, page: str | None, page_state:
     return ctx
 
 
-_ANALYTIC_KEYS = {"ümumi", "günlər", "aylar", "seçilmiş_tapıntılar", "bütün_seçilmiş_tapıntılar", "qeyri_iş_günləri",
+_ANALYTIC_KEYS = {"v2_mühərrik", "ümumi", "günlər", "aylar", "seçilmiş_tapıntılar", "bütün_seçilmiş_tapıntılar", "qeyri_iş_günləri",
                   "avadanlıq", "qənaət", "metodologiya", "məlumat_keyfiyyəti", "daxili_temperatur", "rəqəmsal_əkiz", "proqnoz"}
 
 

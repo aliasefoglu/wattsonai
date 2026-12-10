@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — Wattson Intelligence V2 (branch `feature/wattson-intelligence-v2`, not merged)
+
+* New hybrid engine `wattson-intelligence-2.0.0` runs next to V1 (V1 numbers unchanged): Recurring Waste Detector with an
+  empty-building reference, placebo (leave-one-week-out) duration-matched noise with SNR ≥ 2.3, natural experiments, an
+  occupancy cause filter ("Səbəbi olan artımlar"), evidence-based confidence (Yüksək / Orta / Aşağı with reasons), an
+  interval-level allocation ledger without double counting, and detection-aware savings scenarios (50 / 75 / 90 %, editable).
+* V2 panel on the waste page (7-column official table + details, explained increases, scenarios, V1 comparison); V2
+  sheets in the Excel export; V2 chat topic; model version and V2 confidence in the analysis e-mail.
+* The uniform "N/N metod təsdiqləyir" badge is replaced by the actual per-method results and the V2 confidence level.
+* Home page: static fallback with upload when the browser has no WebGL or the 3D scene fails.
+* Engineering analysis (method 1.1.0) unchanged.
+
 ## 1.1.0 — 2026-12-10 (final hackathon release)
 
 * **Engineering analysis (method 1.1.0):** non-working-day episodes are detected again and reported as independent findings.

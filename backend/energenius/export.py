@@ -46,6 +46,79 @@ def official_table(result: dict, include_ids: list[str] | None = None, exclude_i
     return pd.DataFrame(rows, columns=OFFICIAL_COLUMNS)
 
 
+def official_table_v2(intel: dict) -> pd.DataFrame:
+    """V2 official findings in exactly the same 7 hackathon columns (<= 25 rows, chronological)."""
+    chosen = sorted((intel or {}).get("official_findings") or [], key=lambda e: e["rank"])[:25]
+    chosen = sorted(chosen, key=lambda e: (e["start"], e["end"]))
+    rows = []
+    for i, e in enumerate(chosen, 1):
+        if e["daypart"] not in ALLOWED_DAYPARTS:
+            raise ValueError(f"Qeyri-rəsmi gün hissəsi: {e['daypart']}")
+        rows.append({"№": i, "Başlanğıc tarixi": e["start"], "Son tarix": e["end"], "Günün hissəsi": e["daypart"],
+                     "Artıq istehlak, kVt·saat": round(float(e["excess_kwh"]), 1),
+                     "Ehtimal olunan səbəb": safe_text(e["cause"]["text"]), "Sübut (qısa)": safe_text(e["evidence_short"])})
+    return pd.DataFrame(rows, columns=OFFICIAL_COLUMNS)
+
+
+def _v2_sheets(intel: dict) -> dict[str, pd.DataFrame]:
+    if not intel or intel.get("status") != "ok":
+        return {}
+    det = []
+    for e in sorted(intel["official_findings"], key=lambda e: e["rank"]):
+        ev, cf = e["evidence"], e["confidence"]
+        nat = ev.get("natural_experiment") or {}
+        cd = ev.get("causal_detection") or {}
+        sv = ev.get("savings") or {}
+        det.append({
+            "Tapıntı ID": e["fid"], "Sıra": e["rank"], "Detektor": "Təkrarlanan israf" if e["detector"] == "recurring" else "Müvəqqəti anomaliya",
+            "Kateqoriya": e["category_label"], "Hadisə başlanğıcı": e["start"], "Hadisə sonu": e["end"],
+            "Enerji ayrılan dövr": f"{e.get('allocation_range', {}).get('start', '')} — {e.get('allocation_range', {}).get('end', '')}",
+            "Günün hissəsi": e["daypart"], "Gün sayı": e["days"], "Saat sayı": e["hours"],
+            "Faktiki, kVt·saat": round(e["actual_kwh"], 1), "Müqayisə yükü, kVt·saat": round(e["comparison_kwh"], 1),
+            "Müqayisə bazası": e["comparison_basis"], "Xam artıq, kVt·saat": round(e["raw_excess_kwh"], 1),
+            "Rəsmi artıq (ledger), kVt·saat": round(e["excess_kwh"], 1),
+            "Maliyyə təsiri, AZN": round(e["money_waste_azn"], 2) if e.get("money_waste_azn") is not None else "",
+            "Səs-küyə nisbət": round(e["snr"], 2) if e.get("snr") is not None else "",
+            "Plasebo p": round(e["placebo_p"], 4) if e.get("placebo_p") is not None else "tətbiq edilmir",
+            "Etibar": cf["level"], "Etibarın səbəbi": safe_text(" ".join(cf["reasons"])),
+            "Təbii eksperiment": (f"{nat['n_matched']} gün, median fərq {nat['median_difference_kwh']:.1f} kVt·saat/gün"
+                                  if nat.get("available") else nat.get("note", "")),
+            "Kauzal aşkarlama": (f"{cd['detected_on']} ({cd['lag_days']} gün sonra)" if cd.get("detected") else
+                                 ("aşkarlanmadı" if cd else "tətbiq edilmir")),
+            "Qarşısı alına bilən, kVt·saat": round(sv.get("preventable_kwh", 0.0), 1),
+            "Ehtimal olunan səbəb": safe_text(e["cause"]["text"]), "Tələb olunan yoxlama": safe_text(e["cause"]["confirmation"]),
+            "3D simulyasiya anı": (e.get("replay") or {}).get("at", ""),
+        })
+    expl = pd.DataFrame([{
+        "Tarix": x["date"], "Gün hissəsi": x["daypart"], "Saat": x["hours"], "Faktiki, kVt·saat": round(x["actual_kwh"], 1),
+        "Tipik doluluqla gözlənilən": round(x["expected_typical_occupancy_kwh"], 1),
+        "Faktiki doluluqla gözlənilən": round(x["expected_with_occupancy_kwh"], 1),
+        "Orta insan sayı": round(x["mean_occupancy"]), "İzah olunan artım, kVt·saat": round(x["explained_kwh"], 1),
+        "İzah olunmayan qalıq, kVt·saat": round(x["unexplained_kwh"], 1), "Səbəb": x["reason"], "Etibar": x["confidence"],
+    } for x in intel["explained_increases"]["items"]]) if intel["explained_increases"]["items"] else pd.DataFrame([{"Qeyd": "Səbəbi olan artım tapılmadı"}])
+    sv = intel["savings"]
+    sc_rows = []
+    for k, sc in sv["scenarios"].items():
+        sc_rows.append({"Ssenari": sc["label"], "İcra faizi": f"{sc['implementation_rate']:.0%}",
+                        "Uyğun israf, kVt·saat": round(sc["eligible_waste_kwh"], 1),
+                        "Qarşısı alına bilən, kVt·saat": round(sc["preventable_kwh"], 1),
+                        "Enerji qənaəti, kVt·saat": round(sc["energy_saving_kwh"], 1),
+                        "Maliyyə qənaəti, AZN": round(sc["money_saving_azn"], 2) if sc["money_saving_azn"] is not None else "Tarif yoxdur",
+                        "Tarif, AZN/kVt·saat": sv["tariff_azn_per_kwh"] if sv["tariff_azn_per_kwh"] is not None else ""})
+    monthly = pd.DataFrame([{"Ay": m["label"], "Faktiki, kVt·saat": round(m["actual_kwh"], 1), "Baza xətti, kVt·saat": round(m["baseline_kwh"], 1),
+                             "Təkrarlanan israf": round(m["recurring_kwh"], 1), "Müvəqqəti anomaliya": round(m["temporary_kwh"], 1),
+                             "Rəsmi cəm": round(m["official_kwh"], 1)} for m in intel["monthly"]])
+    prof = pd.DataFrame([{"Parametr": k, "Dəyər": safe_text(str(v["value"]) if not isinstance(v["value"], list) else f"{len(v['value'])} gün"),
+                          "Mənbə": v["source"], "Qeyd": v["note"]} for k, v in intel["building_profile"]["parameters"].items()])
+    comp = intel.get("comparison_v1") or {}
+    cmp_df = pd.DataFrame([{"V1 ID": r["v1_eid"], "Başlanğıc": r["start"], "Son": r["end"], "Gün hissəsi": r["daypart"],
+                            "V1, kVt·saat": round(r["v1_excess_kwh"], 1), "V2 ID": ", ".join(r["v2_fid"]),
+                            "V2, kVt·saat": round(r["v2_excess_kwh"], 1), "Status": r["status"]} for r in comp.get("rows", [])])
+    return {"V2 Tapıntılar": official_table_v2(intel), "V2 Ətraflı sübut": pd.DataFrame(det), "V2 Səbəbi olan artımlar": expl,
+            "V2 Qənaət ssenariləri": pd.DataFrame(sc_rows), "V2 Aylıq (ledger)": monthly, "V2 Bina profili": prof,
+            "V1–V2 müqayisə": cmp_df}
+
+
 def validate_official(df: pd.DataFrame) -> list[str]:
     errs = []
     if list(df.columns) != OFFICIAL_COLUMNS:
@@ -121,6 +194,9 @@ def write_exports(result: dict, out_dir: Path, hourly: pd.DataFrame | None = Non
         ("Model versiyası", result["model_version"]), ("Dövr", f"{result['dataset_period']['start']} — {result['dataset_period']['end']}"),
         ("Ümumi istehlak, kVt·saat", round(result["kpis"]["total_kwh"], 2)),
         ("Seçilmiş tapıntı", result["kpis"]["events_selected"]), ("Namizəd hadisə", result["kpis"]["events_candidates"]),
+        ("V2 mühərriki", (result.get("intelligence") or {}).get("engine_version", "—") + " — "
+         + {"ok": "işləyib (V1 ilə yanaşı, ayrıca vərəqlər)", "error": "xəta", "disabled": "söndürülüb"}.get(
+             (result.get("intelligence") or {}).get("status", ""), "mövcud deyil")),
         ("Metodologiya", "Kontaminasiyaya davamlı hibrid baza xətti (HGB + Huber + kontekstual median), gündəlik gün-hissəsi "
                          "qalıqlarının CUSUM/max-sum seqmentasiyası, rejimlərarası baza yükü qaydası, kNN müqayisə, Isolation Forest (köməkçi)."),
     ], columns=["Sahə", "Dəyər"])
@@ -132,6 +208,11 @@ def write_exports(result: dict, out_dir: Path, hourly: pd.DataFrame | None = Non
         if result.get("equipment"):
             pd.DataFrame(result["equipment"]).to_excel(xw, sheet_name="Avadanlıq", index=False)
         meta.to_excel(xw, sheet_name="Metadata", index=False)
+        for name, df in _v2_sheets(result.get("intelligence")).items():
+            if name == "V2 Tapıntılar" and validate_official(df):
+                raise ValueError("; ".join(validate_official(df)))
+            df.to_excel(xw, sheet_name=name[:31], index=False)
+            _style(xw.sheets[name[:31]], [16] * max(len(df.columns), 1))
         _style(xw.sheets["Tapıntılar"], [5, 14, 14, 16, 18, 60, 80])
         _style(xw.sheets["Ətraflı sübut"], [20] * len(detail.columns))
         _style(xw.sheets["Qənaət fərziyyələri"], [14, 50, 18, 12, 18, 18, 26])

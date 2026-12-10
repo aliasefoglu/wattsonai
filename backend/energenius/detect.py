@@ -428,8 +428,13 @@ def evidence_text(ev: Event) -> str:
                 f"(eyni temperaturda) {c['mean_expected_kwh_h']:.1f} — {rel}; günlərin {ev.methods.get('share_days_elevated', 0) * 100:.0f}%-də təkrarlanır. "
                 f"[{ev.eid}]")
     k = ev.methods.get("knn_comparables_per_hour", 0)
+    # the actual result of every alternative method (not a uniform "N/N agree" badge)
+    short = {"hgb": "HGB", "huber": "Huber", "profile": "profil"}
+    alts = [f"{short[n]} {v:+.0f}" for n, v in (ev.methods.get("baselines") or {}).items() if n in short]
+    if ev.methods.get("knn_excess_kwh") is not None:
+        alts.append(f"kNN {ev.methods['knn_excess_kwh']:+.0f}")
     return (f"Faktiki orta {c['mean_actual_kwh_h']:.1f} vs gözlənilən {c['mean_expected_kwh_h']:.1f} kVt·saat/saat ({rel}); "
             f"orta temp. {c['mean_temp_c']:.1f} °C"
             + (f", orta insan sayı {c['mean_occupancy']:.0f}" if c.get('mean_occupancy') is not None else "")
-            + f"; {ev.methods['agreeing_methods']}/{ev.methods['total_methods']} metod təsdiqləyir; "
-            f"oxşar şəraitli {k} müqayisə saatı; z={ev.z:.1f}. [{ev.eid}]")
+            + (f"; alternativ modellər üzrə artıq: {', '.join(alts)} kVt·saat" if alts else "")
+            + f"; oxşar şəraitli {k} müqayisə saatı; z={ev.z:.1f}. [{ev.eid}]")

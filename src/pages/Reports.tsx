@@ -10,6 +10,7 @@ import { api, type Synthetic } from '../lib/api'
 import { setState, useApp, setPageState } from '../state/store'
 import { ConfidenceBar, DaypartTag, NeedsAnalysis } from '../components/ui'
 import { dateAz, kwh, num, pct } from '../lib/format'
+import { FindingConfidence } from '../components/IntelligenceV2'
 
 type Row = Record<string, string | number>
 type Official = { rows: Row[]; errors: string[]; fingerprint: string }
@@ -231,9 +232,7 @@ function FindingsTab({ include, onToggle, custom, onReset }: { include: string[]
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-body">
                   <span className="num font-medium text-danger">{kwh(e.excess_kwh)}</span>
                   <ConfidenceBar value={e.confidence} />
-                  <span>
-                    {e.methods.agreeing_methods}/{e.methods.total_methods} metod
-                  </span>
+                  <FindingConfidence analysis={a} eid={e.eid} />
                   {!e.selected && <span className="text-muted">Zəif namizəd</span>}
                 </div>
               </div>

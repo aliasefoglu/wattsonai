@@ -15,6 +15,7 @@ import { DaypartTag } from '../components/ui'
 import { AXIS2 as AXIS, ChartTip, PAL } from '../components/charts/Panel'
 import { dateAz, kwh, num } from '../lib/format'
 import { Dialog, Disclosure as DsDisclosure } from '../components/ds'
+import { FindingConfidence } from '../components/IntelligenceV2'
 
 type SimKey = 'room' | 'thermo' | 'schedule'
 type Cat = 'cooling' | 'heating' | 'lighting' | 'occupancy' | 'schedule' | 'maintenance'
@@ -364,7 +365,7 @@ function RecDrawer({
                   <DaypartTag part={e.daypart} />
                 </div>
                 <div className="mt-1 text-[13px] text-body">
-                  <span className="num font-medium text-danger">{kwh(e.excess_kwh)}</span> · {e.methods.agreeing_methods}/{e.methods.total_methods} metod
+                  <span className="num font-medium text-danger">{kwh(e.excess_kwh)}</span> <FindingConfidence analysis={a} eid={e.eid} />
                 </div>
               </div>
               <Link to={`/waste?ev=${e.eid}`} className="inline-flex items-center gap-1 text-[13px] font-medium text-brand hover:underline">

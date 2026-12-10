@@ -13,6 +13,7 @@ import { DAYPARTS, MONTHS_SHORT, dateAz, daysBetween, kwh, num, pct } from '../l
 import { ConfidenceBar, DaypartTag, NeedsAnalysis, Spinner } from '../components/ui'
 import { AXIS2 as AXIS, ChartTip, PAL, Panel, Seg } from '../components/charts/Panel'
 import { FindingReportView } from '../components/chat/FindingReportView'
+import { FindingConfidence, IntelligenceV2Panel, v2For } from '../components/IntelligenceV2'
 
 const KIND: Record<string, string> = { period: 'Dövr', recurring: 'Təkrarlanan', spike: 'Qısa sıçrayış', allday: 'Bütün gün' }
 
@@ -171,6 +172,8 @@ function EvidenceDrawer({ ev, onClose }: { ev: WasteEvent; onClose: () => void }
   const firstIn = win.find((w) => w.in_event)?.ts
   const lastIn = [...win].reverse().find((w) => w.in_event)?.ts
   const m = ev.methods
+  const a = useApp((s) => s.analysis)!
+  const v2 = v2For(a, ev.eid)
   const Icon = findingIcon(ev)
   const row = 'flex items-baseline justify-between gap-4 border-b border-border py-2.5 last:border-0'
   return (
@@ -298,7 +301,8 @@ function EvidenceDrawer({ ev, onClose }: { ev: WasteEvent; onClose: () => void }
             temperatur {num(ev.context.mean_temp_c, 1)} °C.
           </Block>
           <Block title="Statistik nəticə">
-            {m.agreeing_methods}/{m.total_methods} müstəqil metod artıq istehlakı göstərir (seqment gücü z = {num(ev.z, 1)}).
+            {v2 ? `${v2.confidence.summary} ` : ''}Alternativ baza xətlərinin hər birinin nəticəsi aşağıda ayrıca göstərilib (seqment gücü z = {num(ev.z, 1)}).
+            {v2 && <span className="mt-2 block"><FindingConfidence analysis={a} eid={ev.eid} /></span>}
             {ev.hypothesis.inference.length ? ' ' + ev.hypothesis.inference.join(' ') : ''}
           </Block>
         </div>
@@ -333,10 +337,8 @@ function EvidenceDrawer({ ev, onClose }: { ev: WasteEvent; onClose: () => void }
                 </div>
               )}
               <div className={row}>
-                <span className="text-body">Razılaşan metodlar</span>
-                <span className="num font-medium text-heading">
-                  {m.agreeing_methods}/{m.total_methods}
-                </span>
+                <span className="text-body">Etibar (V2, sübut əsaslı)</span>
+                <FindingConfidence analysis={a} eid={ev.eid} />
               </div>
               <div className={row}>
                 <span className="text-body">CUSUM / seqment gücü (z)</span>
@@ -688,6 +690,7 @@ function WasteInner() {
       </section>
 
       <div className="mt-10 space-y-6">
+        <IntelligenceV2Panel analysis={a} />
         <Disclosure title="Zaman xətti" hint="Tapıntıların il ərzində yerləşməsi, gün hissələri üzrə">
           <WasteTimeline events={list} start={a.dataset_period.start} end={a.dataset_period.end} onPick={pick} />
         </Disclosure>
@@ -706,7 +709,7 @@ function WasteInner() {
                   <th className="text-right">Aralıq</th>
                   <th className="text-right">+%</th>
                   <th>Etibar</th>
-                  <th>Metodlar</th>
+                  <th>Etibar (V2)</th>
                   <th>Fərziyyə</th>
                 </tr>
               </thead>
@@ -739,7 +742,7 @@ function WasteInner() {
                       <ConfidenceBar value={e.confidence} />
                     </td>
                     <td>
-                      {e.methods.agreeing_methods}/{e.methods.total_methods}
+                      <FindingConfidence analysis={a} eid={e.eid} />
                     </td>
                     <td className="max-w-[340px] text-body">{e.hypothesis.cause}</td>
                   </tr>

@@ -14,6 +14,7 @@ import { exportSvgPng } from '../components/charts/ChartCard'
 import { EventTimeline } from '../components/charts/EventTimeline'
 import { api } from '../lib/api'
 import { InterpretationCard } from '../components/Interpretation'
+import { FindingConfidence } from '../components/IntelligenceV2'
 
 /* Dashboard colour roles (design system v2) */
 const COL = { actual: '#176B49', expected: '#BBD4C4', excess: '#DC4545', grid: '#EEF1EE', axis: '#87938B' }
@@ -439,9 +440,7 @@ function DashboardInner() {
                           <span className="text-[13px] text-muted">{e.eid}</span>
                         </div>
                         <div className="flex items-center gap-5">
-                          <span className="text-[13px] text-body">
-                            {e.methods.agreeing_methods}/{e.methods.total_methods} metod razıdır
-                          </span>
+                          <FindingConfidence analysis={a} eid={e.eid} />
                           <ConfidenceBar value={e.confidence} />
                           <span className="num w-[130px] text-right text-[14px] font-medium text-danger">{num(e.excess_kwh)} kVt·saat</span>
                         </div>

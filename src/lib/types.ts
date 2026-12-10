@@ -194,6 +194,7 @@ export interface Analysis {
   baselines: Record<string, { name: string; iterations: unknown[]; train_rows: number }>
   series_info: Record<string, Record<string, number>>
   validation_metadata: { baseline_cv: { folds: number; scheme: string; models: Record<string, CvMetrics> } }
+  intelligence?: IntelligenceV2
   timings_s: Record<string, number>
   limitations: string[]
   model_parameters: Record<string, number | boolean>
@@ -353,4 +354,119 @@ export interface Forecast extends ForecastSummary {
     history: { date: string; kwh: number | null }[]
     forecast: { date: string; kwh: number; lower: number; upper: number; workday: boolean; weekday: string }[]
   }
+}
+
+/** Wattson Intelligence V2 (runs next to V1; see backend/energenius/intelligence). */
+export interface V2Confidence {
+  score: number
+  level: 'Yüksək' | 'Orta' | 'Aşağı'
+  summary: string
+  reasons: string[]
+  components: Record<string, number | null>
+  is_probability: false
+}
+
+export interface V2NaturalExperiment {
+  available: boolean
+  n_matched: number
+  note: string
+  median_difference_kwh?: number
+  share_positive?: number
+  contradicts?: boolean
+  examples?: {
+    date: string
+    comparison_date: string
+    actual_kwh: number
+    comparison_kwh: number
+    difference_kwh: number
+    adjusted_difference_kwh: number
+    temp_c: number
+    comparison_temp_c: number
+    occupancy: number | null
+    comparison_occupancy: number | null
+  }[]
+}
+
+export interface V2Finding {
+  fid: string
+  detector: 'recurring' | 'temporary'
+  category: string
+  category_label: string
+  start: string
+  end: string
+  daypart: string
+  days: number
+  hours: number
+  actual_kwh: number
+  comparison_kwh: number
+  comparison_basis: string
+  raw_excess_kwh: number
+  excess_kwh: number
+  rel_excess: number | null
+  money_waste_azn: number | null
+  snr: number | null
+  noise: { noise_kwh: number; method: string; reliable: boolean; n_windows: number }
+  placebo_p: number | null
+  confidence: V2Confidence
+  selected: boolean
+  rank: number
+  official_eligible: boolean
+  rejection: string | null
+  cause: { text: string; status: string; confirmation: string; prevention: string }
+  evidence: {
+    natural_experiment?: V2NaturalExperiment
+    recurrence?: { eligible_days: number; elevated_days: number; share: number }
+    causal_detection?: { detected: boolean; detected_on: string | null; lag_days: number | null; note: string }
+    savings?: { preventable_kwh: number; basis: string; assumption: boolean; first_detection?: string; intervention_complete_after?: string; not_preventable_kwh?: number }
+    occupancy_explained_share?: number
+    alternative_baselines_kwh?: Record<string, number>
+    mean_temp_c?: number
+    mean_occupancy?: number | null
+    subcategories?: Record<string, { label: string; days: number; excess_kwh: number }>
+    [k: string]: unknown
+  }
+  evidence_short: string
+  v1_eid: string | null
+  rate_key?: string
+  allocation_range?: { start: string; end: string; intervals: number }
+  replay?: { date: string; hour: number; at: string; link: string; spatial_note: string; temperature_c: number; occupancy: number | null; workday: boolean; actual_kwh: number }
+}
+
+export interface V2Scenario {
+  label: string
+  implementation_rate: number
+  eligible_waste_kwh: number
+  preventable_kwh: number
+  energy_saving_kwh: number
+  money_saving_azn: number | null
+  items: { fid: string; category: string; eligible_kwh: number; preventable_kwh: number; rate: number; saved_kwh: number; saved_azn: number | null }[]
+}
+
+export interface IntelligenceV2 {
+  status: 'ok' | 'error' | 'disabled'
+  engine_version: string
+  reason?: string
+  building_profile?: { parameters: Record<string, { value: unknown; source: string; note: string }>; warnings: string[] }
+  official_findings?: V2Finding[]
+  all_candidates?: V2Finding[]
+  explained_increases?: {
+    items: {
+      date: string; daypart: string; hours: string; actual_kwh: number; expected_typical_occupancy_kwh: number
+      expected_with_occupancy_kwh: number; mean_occupancy: number; explained_kwh: number; unexplained_kwh: number
+      reason: string; confidence: string
+    }[]
+    count: number
+    total_explained_kwh: number
+    note: string
+  }
+  recurring_assessments?: Record<string, { label: string; status: string; elevated_share?: number | null }>
+  totals?: { official_kwh: number; all_candidates_kwh: number; difference_kwh: number; recurring_kwh: number; temporary_kwh: number; official_money_azn: number | null; note: string }
+  monthly?: { period: string; label: string; actual_kwh: number; recurring_kwh: number; temporary_kwh: number; official_kwh: number }[]
+  savings?: { scenarios: Record<'conservative' | 'base' | 'optimistic', V2Scenario>; tariff_azn_per_kwh: number | null; category_rate_factor: Record<string, number>; assumptions: string[]; comfort: Record<string, string> }
+  ledger_checks?: { per_interval_within_eligible: boolean; official_matches_ledger: boolean }
+  causal_replay_summary?: { temporary_official: number; detected_causally: number; median_lag_days: number | null; note: string }
+  comparison_v1?: { v1_selected: number; v2_official: number; v1_total_kwh: number; v2_total_kwh: number; rows: { v1_eid: string; start: string; end: string; daypart: string; v1_excess_kwh: number; v2_fid: string[]; v2_excess_kwh: number; status: string }[]; only_v2: string[]; note: string }
+  noise_model?: { method: string; selected: string; snr_min: number; note: string }
+  assumptions?: string[]
+  limitations?: string[]
 }

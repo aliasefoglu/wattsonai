@@ -1,4 +1,6 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { Building2, Upload } from 'lucide-react'
+import { webglAvailable } from '../lib/webgl'
 import * as THREE from 'three'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Environment, Lightformer, OrbitControls } from '@react-three/drei'
@@ -169,8 +171,64 @@ export interface OfficeTowerProps {
   onDropMiss: () => void
 }
 
+/** Static stand-in for browsers without WebGL (or when the 3D scene fails): same upload and drop behaviour. */
+function TowerFallback({ onActivate, onFileDropped, children }: OfficeTowerProps) {
+  const [over, setOver] = useState(false)
+  return (
+    <div
+      className={`absolute inset-0 grid place-items-center bg-gradient-to-b from-[#EAEFEB] to-[#DCE6DF] transition-colors ${over ? 'ring-4 ring-brand/40 ring-inset' : ''}`}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
+        e.preventDefault()
+        setOver(true)
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault()
+        setOver(false)
+        const file = e.dataTransfer.files?.[0]
+        if (file) onFileDropped(file)
+      }}
+    >
+      <div className="flex max-w-[340px] flex-col items-center gap-3 px-6 text-center">
+        <Building2 size={72} strokeWidth={1.2} className="text-brand" aria-hidden />
+        <p className="text-[15px] font-medium text-heading">3D görünüş bu brauzerdə əlçatan deyil</p>
+        <p className="text-[13.5px] text-body">Brauzer WebGL dəstəkləmir və ya qrafik sürətləndirmə söndürülüb. Analiz və bütün nəticələr tam işləyir.</p>
+        <button type="button" className="ds-btn ds-btn-primary" onClick={onActivate}>
+          <Upload size={16} /> Dataset yüklə
+        </button>
+        <p className="text-[12.5px] text-muted">Faylı bu sahəyə də ata bilərsiniz.</p>
+      </div>
+      <div className="pointer-events-none absolute inset-0">{children}</div>
+    </div>
+  )
+}
+
+/** Catches errors thrown while creating or rendering the WebGL scene (lost context, driver problems). */
+class SceneBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(err: unknown) {
+    console.warn('3D səhnə yaradıla bilmədi, statik görünüş göstərilir:', err)
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
+}
+
 /** Interactive 3D office building: the file drop target and the visual state of the active analysis. */
-export function OfficeTower({ onActivate, onFileDropped, onDropMiss, children }: OfficeTowerProps) {
+export function OfficeTower(props: OfficeTowerProps) {
+  if (!webglAvailable()) return <TowerFallback {...props} />
+  return (
+    <SceneBoundary fallback={<TowerFallback {...props} />}>
+      <OfficeTowerScene {...props} />
+    </SceneBoundary>
+  )
+}
+
+function OfficeTowerScene({ onActivate, onFileDropped, onDropMiss, children }: OfficeTowerProps) {
   const proxy = useRef<THREE.Mesh>(null)
   const host = useRef<HTMLDivElement>(null)
   const seq = useApp((s) => s.sequence)

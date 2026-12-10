@@ -405,8 +405,11 @@ def render_summary(alerts: list[dict], analysis: dict, tariff: float, live_url: 
     per = analysis.get("dataset_period") or {}
     building = (analysis.get("building_configuration") or {}).get("name") or "—"
     subj = f"Wattson AI | Tarixi analiz nəticəsi — {len(alerts)} tapıntı ({name})"
+    intel = analysis.get("intelligence") or {}
+    v2 = {e["v1_eid"]: e for e in intel.get("official_findings") or [] if e.get("v1_eid")} if intel.get("status") == "ok" else {}
+    versions = f"{analysis.get('model_version') or 'V1'}" + (f" + {intel['engine_version']} (V2 etibar qiymətləndirməsi)" if v2 else "")
     prov = (f"Yüklənmiş dataset: {name} · dövr {date_az(per.get('start'))} — {date_az(per.get('end'))} · tarixi ölçmələr. "
-            "Model: Wattson AI əsas analitik modeli (baza xətti + anomaliya aşkarlanması, retrospektiv).")
+            f"Model: Wattson AI əsas analitik modeli (baza xətti + anomaliya aşkarlanması, retrospektiv) · versiya {versions}.")
     cfg = email_config()
 
     def period(a: dict) -> str:
@@ -419,6 +422,9 @@ def render_summary(alerts: list[dict], analysis: dict, tariff: float, live_url: 
             f.append(("Maliyyə təsiri", f"{_n(a['estimatedFinancialImpactAzn'], 2)} AZN"))
         if a.get("estimatedSavingsKwh") is not None:
             f.append(("Qənaət potensialı", f"{_n(a['estimatedSavingsKwh'])} kVt·saat" + (f" ≈ {_n(a['estimatedSavingsAzn'], 2)} AZN" if a.get("estimatedSavingsAzn") is not None else "")))
+        w = v2.get(a.get("findingId") or a.get("finding_id") or "")
+        if w:
+            f.append(("Etibar (V2)", f"{w['confidence']['level']} — {w['confidence']['summary']}"))
         f.append(("Ehtimal olunan səbəb", a.get("causeHypothesis") or "—"))
         f.append(("Tövsiyə olunan tədbir", a.get("recommendation") or "Sübutları yoxlayın və cavabdeh mühəndislə təsdiqləyin."))
         return f

@@ -602,6 +602,11 @@ def priced(out: dict) -> dict:
             it["payback_years"] = (cost / it["annual_azn"]) if (cost is not None and it["annual_azn"]) else None
         sc["total_annual_azn"] = sc["total_annual_kwh"] * t
     out = {**out, "savings": sv}
+    if (out.get("intelligence") or {}).get("status") == "ok":
+        from .intelligence.savings import reprice as reprice_v2
+        intel = reprice_v2(copy.deepcopy(out["intelligence"]), t)
+        intel["totals"]["official_money_azn"] = intel["totals"]["official_kwh"] * t
+        out["intelligence"] = intel
     if out.get("kpis"):
         k = dict(out["kpis"])
         if k.get("annual_savings_kwh_base") is not None:
@@ -1493,7 +1498,7 @@ def _fallback_report(e: dict, facts: dict) -> dict:
     iv = facts.get("təyin_olunmuş_tədbir")
     return {"problem_az": f"{e['start']} — {e['end']} ({e['daypart']}) dövründə {e['excess_kwh']:,.0f} kVt·saat artıq enerji istehlakı.",
             "evidence": [e["evidence_short"]], "confirmed_facts": [e["evidence_short"]], "hypotheses": [h["cause"]],
-            "confidence_explanation": f"Evristik etibar {e['confidence']}; {e['methods']['agreeing_methods']}/{e['methods']['total_methods']} metod razıdır.",
+            "confidence_explanation": f"Evristik etibar {e['confidence']} (ehtimal deyil); hər alternativ baza xəttinin nəticəsi sübutda ayrıca göstərilib.",
             "engineering_interventions": [iv["ad"]] if iv else [], "immediate_actions": [h["confirmation"]],
             "short_term_actions": [], "long_term_actions": [h["prevention"]],
             "saving_opportunity": "", "financial_impact": str(facts.get("tarif")), "priority": "",

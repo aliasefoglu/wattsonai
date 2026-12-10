@@ -33,6 +33,7 @@ STAGES = [
     ("scoring", "Anomaliya qiymətləndirməsi"),
     ("events", "Hadisələrin birləşdirilməsi"),
     ("savings", "Qənaətin hesablanması"),
+    ("intelligence", "Wattson Intelligence V2: təkrarlanan israf, plasebo testi, enerji bölgüsü"),
     ("forecast", "Proqnoz modelinin qurulması"),
     ("evidence", "Sübutların hazırlanması"),
     ("report", "Hesabatın hazırlanması"),
@@ -69,6 +70,18 @@ def _jsonable(o: Any):
     if isinstance(o, (pd.Timestamp, datetime)):
         return o.isoformat()
     return o
+
+
+def _run_v2(f, clean_mask, bases, det, bcfg, dcfg, ing, tariff, v1_events) -> tuple[dict, pd.DataFrame | None]:
+    """Wattson Intelligence V2 runs next to V1 on the same baseline. V1 results are never changed by it, and a
+    V2 failure never fails the analysis (it is reported in the result instead). WATTSON_V2=0 disables it."""
+    from .intelligence import ENGINE_VERSION, run_intelligence
+    if os.environ.get("WATTSON_V2", "1") == "0":
+        return {"status": "disabled", "engine_version": ENGINE_VERSION}, None
+    try:
+        return run_intelligence(f, clean_mask, bases, det, bcfg, dcfg, ing.fingerprint, ing.metadata, tariff, v1_events=v1_events)
+    except Exception as e:  # noqa: BLE001
+        return {"status": "error", "engine_version": ENGINE_VERSION, "reason": f"V2 mühərriki işləmədi: {type(e).__name__}: {e}"}, None
 
 
 def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None, dcfg: DetectionConfig | None = None,
@@ -136,6 +149,10 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
             savings_settings = savings_settings.model_copy(update={"occupancy_lighting_share": lighting[0]["kwh"] / eq.kwh.sum()})
     sav = compute_savings(events, f, det["expected"], savings_settings, event_rows, equip)
     done("savings", s, {"detected_excess_kwh": sav["detected_excess_kwh"]})
+
+    s = stage("intelligence")
+    intel, ledger = _run_v2(f, clean_mask, bases, det, bcfg, dcfg, ing, savings_settings.tariff_azn_per_kwh, events)
+    done("intelligence", s, {"status": intel.get("status"), "official": len(intel.get("official_findings") or [])})
 
     s = stage("forecast")
     try:
@@ -222,6 +239,7 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
         "contamination_log": contam_log,
         "series_info": det["series_info"],
         "validation_metadata": {"baseline_cv": cv},
+        "intelligence": intel,
         "timings_s": timings,
         "limitations": [
             "Ölçmələr bina səviyyəsində ümumi sayğacdandır; tapıntını konkret avadanlığa və ya mərtəbəyə aid etmək mümkün deyil.",
@@ -244,6 +262,8 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
     f_out["residual_kwh"] = resid
     f_out["event_id"] = ev_flag
     f_out.to_csv(out_dir / "cleaned_with_baseline.csv", index=False, encoding="utf-8-sig")
+    if ledger is not None:
+        ledger.to_csv(out_dir / "ledger_v2.csv", index=False, encoding="utf-8-sig")
     from .export import write_exports
     write_exports(result, out_dir, f_out)
     done("report", s)

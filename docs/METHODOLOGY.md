@@ -79,3 +79,27 @@ Only building-level totals are measured. Room areas, room loads, indoor temperat
 * The baseline learns "normal" from history. Waste present in every comparable hour can only be found by cross-regime comparison.
 * The confidence score is heuristic. The synthetic validation uses one building's structure.
 * No indoor temperature, sub-meter or BMS data was available. The tariff and emission factor must be entered by the user.
+
+## 8. Wattson Intelligence Engine V2 (branch `feature/wattson-intelligence-v2`, comparison mode)
+
+V2 runs **next to** V1 in the same analysis, on the same contamination-robust baseline. V1 numbers are not changed by
+it, and V1 remains the primary result until V2 is approved. The code is in `backend/energenius/intelligence/`.
+
+| Stage | What it does |
+|---|---|
+| Building profile | Area, staff, working hours and systems are read from the dataset header first, then from Settings. Each value records its source: dataset, user configuration, estimate, assumption or unknown. A mismatch between the dataset and Settings shows a confirmation warning. |
+| Occupancy classes | Confirmed empty, low (below 10 % of the reliable peak), normal, high or unknown. Unknown occupancy is never treated as zero. |
+| Placebo noise | Exact leave-one-week-out: each week is predicted by Huber and profile models that never saw it. The best model on normal hours is chosen by out-of-sample WAPE. The noise of an anomaly uses the cumulative residuals of normal windows with the same hours of day, day type and number of days, so it is never compared with an hourly MAD. Too few windows → the noise is extrapolated and flagged as unreliable. |
+| Recurring Waste Detector | Independent of the ML baseline. Load is compared with an **empty-building reference**: a temperature-band median learned only from quiet hours, refitted iteratively without persistently elevated nights, plus the energy needed by the people actually present. Categories: early start, late stop, non-working-day schedule (holidays reported separately), full load at low occupancy, and night base-load drift. A category becomes **one** finding per recurrence period when at least 60 % of comparable days are elevated and the cumulative excess is at least 2.3 × the noise. |
+| Natural experiments | Each elevated day is matched with the most similar efficient day: same day type, ±45 days of season, temperature and occupancy within 0.25 standard deviations. The difference is reported with its dates. This is observational evidence, not proof of cause. |
+| Temporary Anomaly Detector | V1's segmentation candidates are re-evaluated: normal edge days are trimmed, the placebo SNR must be ≥ 2.3, energy is split by daypart, and the natural experiment, occupancy, weather, data-quality and alternative-baseline evidence are added. Causal replay gives the first day the anomaly could have been detected using past data only. |
+| Cause filter | The baseline is evaluated with the actual occupancy and with the typical occupancy. Above the occupancy range observed in a context, people are allowed linearly using the measured energy per extra person-hour. Increases explained by people (late work, weekend work, shifts, probable events) are listed separately and are not counted as waste. |
+| Confidence | A documented weighted score: SNR, placebo, persistence, natural experiment, alternative models, comparables and data completeness, reduced by the occupancy-explained and weather-extrapolated shares. Users see only Yüksək / Orta / Aşağı with the reasons. It is not a calibrated probability, and the uniform "N/N methods agree" badge is removed. |
+| Ledger | One allocation per interval: recurring part, temporary part and eligible excess. For every interval, the energy allocated to findings never exceeds the eligible excess (checked). Official findings (≤ 25, priority = energy × confidence) are summed from the ledger. The monthly and annual numbers come from the same ledger. Candidates outside the table are shown separately and never added to the official total. |
+| Savings | Energy = preventable waste × implementation rate × category factor. Money = energy × tariff. Scenarios: 50 / 75 / 90 %, editable. For temporary faults only the energy after first detection plus repair time counts. If detection could not be measured causally, an assumed lag is used and labelled as an assumption. |
+
+Outputs: `result.intelligence` (one object used by the V2 panel, Excel V2 sheets, chat topic `v2_mühərrik`, e-mail confidence
+and the replay links), plus `ledger_v2.csv` with one row per hour.
+
+### 8.1 V1 vs V2 validation
+See `V2_VALIDATION.md` (the reference dataset and a synthetic study with a held-out seed).
