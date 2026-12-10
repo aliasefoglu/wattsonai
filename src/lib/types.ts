@@ -195,6 +195,8 @@ export interface Analysis {
   series_info: Record<string, Record<string, number>>
   validation_metadata: { baseline_cv: { folds: number; scheme: string; models: Record<string, CvMetrics> } }
   intelligence?: IntelligenceV2
+  engine?: 'audit' | 'v1'
+  v1?: { model_version: string; excess_kwh: number; selected: number; role: string } | null
   timings_s: Record<string, number>
   limitations: string[]
   model_parameters: Record<string, number | boolean>
@@ -460,7 +462,14 @@ export interface IntelligenceV2 {
     note: string
   }
   recurring_assessments?: Record<string, { label: string; status: string; elevated_share?: number | null }>
-  totals?: { official_kwh: number; all_candidates_kwh: number; difference_kwh: number; recurring_kwh: number; temporary_kwh: number; official_money_azn: number | null; note: string }
+  authoritative?: boolean
+  additional_candidates?: { period: string; daypart: string; deviation: number; z: number; temp_c: number; decision: string; text: string }[]
+  equipment_crosscheck?: {
+    area_m2: number; staff: number; equipment_total_kwh: number; hourly_total_kwh: number | null; matches_hourly_total: boolean | null
+    intensity_kwh_per_m2: number | null; note: string
+    groups: { group: string; annual_kwh: number; share_pct: number | null; kwh_per_m2: number | null; related_findings_kwh: number; related_share_of_group_pct: number | null; plausible: boolean; note: string }[]
+  }
+  totals?: { by_category?: Record<string, number>; waste_share?: number | null; official_kwh: number; all_candidates_kwh: number; difference_kwh: number; recurring_kwh: number; temporary_kwh: number; official_money_azn: number | null; note: string }
   monthly?: { period: string; label: string; actual_kwh: number; recurring_kwh: number; temporary_kwh: number; official_kwh: number }[]
   savings?: { scenarios: Record<'conservative' | 'base' | 'optimistic', V2Scenario>; tariff_azn_per_kwh: number | null; category_rate_factor: Record<string, number>; assumptions: string[]; comfort: Record<string, string> }
   ledger_checks?: { per_interval_within_eligible: boolean; official_matches_ledger: boolean }

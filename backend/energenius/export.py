@@ -114,9 +114,32 @@ def _v2_sheets(intel: dict) -> dict[str, pd.DataFrame]:
     cmp_df = pd.DataFrame([{"V1 ID": r["v1_eid"], "Başlanğıc": r["start"], "Son": r["end"], "Gün hissəsi": r["daypart"],
                             "V1, kVt·saat": round(r["v1_excess_kwh"], 1), "V2 ID": ", ".join(r["v2_fid"]),
                             "V2, kVt·saat": round(r["v2_excess_kwh"], 1), "Status": r["status"]} for r in comp.get("rows", [])])
-    return {"V2 Tapıntılar": official_table_v2(intel), "V2 Ətraflı sübut": pd.DataFrame(det), "V2 Səbəbi olan artımlar": expl,
-            "V2 Qənaət ssenariləri": pd.DataFrame(sc_rows), "V2 Aylıq (ledger)": monthly, "V2 Bina profili": prof,
-            "V1–V2 müqayisə": cmp_df}
+    if not intel.get("authoritative"):
+        return {"V2 Tapıntılar": official_table_v2(intel), "V2 Ətraflı sübut": pd.DataFrame(det), "V2 Səbəbi olan artımlar": expl,
+                "V2 Qənaət ssenariləri": pd.DataFrame(sc_rows), "V2 Aylıq (ledger)": monthly, "V2 Bina profili": prof,
+                "V1–V2 müqayisə": cmp_df}
+    # Wattson Audit (authoritative): the same objects under audit names, plus categories, extra checks and equipment
+    total = (intel.get("totals") or {}).get("total_consumption_kwh") or 0
+    cats = pd.DataFrame([{"Kateqoriya": k, "Artıq istehlak, kVt·saat": round(v, 1),
+                          "Ümumi istehlakdan payı, %": round(v / total * 100, 3) if total else ""}
+                         for k, v in (intel["totals"].get("by_category") or {}).items()]
+                        + [{"Kateqoriya": "Cəmi", "Artıq istehlak, kVt·saat": round(intel["totals"]["official_kwh"], 1),
+                            "Ümumi istehlakdan payı, %": round(intel["totals"]["official_kwh"] / total * 100, 3) if total else ""}])
+    extra = pd.DataFrame([{"Həftə": x["period"], "Günün hissəsi": x["daypart"], "Kənarlaşma, %": round(x["deviation"] * 100, 1),
+                           "z": round(x["z"], 2), "Temperatur, °C": round(x["temp_c"], 1), "Qərar": x["decision"], "İzah": safe_text(x["text"])}
+                          for x in intel.get("additional_candidates") or []]) if intel.get("additional_candidates") else         pd.DataFrame([{"Qeyd": "Əlavə araşdırılmalı dövr yoxdur"}])
+    sheets = {"Audit Tapıntılar": official_table_v2(intel), "Audit Kateqoriyalar": cats, "Audit Ətraflı sübut": pd.DataFrame(det),
+              "Səbəbi olan artımlar": expl, "Əlavə araşdırılmalı": extra, "Audit Qənaət ssenariləri": pd.DataFrame(sc_rows),
+              "Audit Aylıq (ledger)": monthly, "Bina profili": prof}
+    eq = intel.get("equipment_crosscheck")
+    if eq:
+        sheets["Avadanlıq yoxlaması"] = pd.DataFrame([{
+            "Qrup": g["group"], "İllik, kVt·saat": round(g["annual_kwh"], 1), "Pay, %": round(g["share_pct"], 2) if g["share_pct"] is not None else "",
+            "kVt·saat/m²": round(g["kwh_per_m2"], 2) if g["kwh_per_m2"] is not None else "",
+            "Aid edilən tapıntılar, kVt·saat": round(g["related_findings_kwh"], 1), "Qeyd": safe_text(g["note"])} for g in eq["groups"]])
+    if not cmp_df.empty:
+        sheets["V1–Audit müqayisə"] = cmp_df.rename(columns={"V2 ID": "Audit ID", "V2, kVt·saat": "Audit, kVt·saat"})
+    return sheets
 
 
 def validate_official(df: pd.DataFrame) -> list[str]:
@@ -194,11 +217,16 @@ def write_exports(result: dict, out_dir: Path, hourly: pd.DataFrame | None = Non
         ("Model versiyası", result["model_version"]), ("Dövr", f"{result['dataset_period']['start']} — {result['dataset_period']['end']}"),
         ("Ümumi istehlak, kVt·saat", round(result["kpis"]["total_kwh"], 2)),
         ("Seçilmiş tapıntı", result["kpis"]["events_selected"]), ("Namizəd hadisə", result["kpis"]["events_candidates"]),
-        ("V2 mühərriki", (result.get("intelligence") or {}).get("engine_version", "—") + " — "
-         + {"ok": "işləyib (V1 ilə yanaşı, ayrıca vərəqlər)", "error": "xəta", "disabled": "söndürülüb"}.get(
-             (result.get("intelligence") or {}).get("status", ""), "mövcud deyil")),
-        ("Metodologiya", "Kontaminasiyaya davamlı hibrid baza xətti (HGB + Huber + kontekstual median), gündəlik gün-hissəsi "
-                         "qalıqlarının CUSUM/max-sum seqmentasiyası, rejimlərarası baza yükü qaydası, kNN müqayisə, Isolation Forest (köməkçi)."),
+        ("Analiz mühərriki", (result.get("intelligence") or {}).get("engine_version", "—") + " — "
+         + ("rəsmi (bütün vərəqlər bu nəticədəndir; V1 ehtiyat/müqayisə)" if (result.get("intelligence") or {}).get("authoritative") else
+            {"ok": "işləyib (V1 ilə yanaşı, ayrıca vərəqlər)", "error": "xəta", "disabled": "söndürülüb"}.get(
+                (result.get("intelligence") or {}).get("status", ""), "mövcud deyil"))),
+        ("Metodologiya", ("Wattson Audit: iş günü profilindən aktiv saatlar, eyni günün boş bina səviyyəsi, nəzarət günlərindən insan payı "
+                          "(təbii eksperiment), eyni temperaturda təsdiqlənmiş baza yükü pilləsi, qeyri-iş günü/bayram nəzarət müqayisəsi, "
+                          "eyni saat ±2 °C həftəlik müqayisə, vahid saatlıq enerji bölgüsü (ikiqat hesablama yoxdur). V1 (ML baza xətti) ehtiyatdır.")
+         if (result.get("intelligence") or {}).get("authoritative") else
+         "Kontaminasiyaya davamlı hibrid baza xətti (HGB + Huber + kontekstual median), gündəlik gün-hissəsi "
+         "qalıqlarının CUSUM/max-sum seqmentasiyası, rejimlərarası baza yükü qaydası, kNN müqayisə, Isolation Forest (köməkçi)."),
     ], columns=["Sahə", "Dəyər"])
     with pd.ExcelWriter(xlsx_p, engine="openpyxl") as xw:
         off.to_excel(xw, sheet_name="Tapıntılar", index=False)

@@ -16,7 +16,8 @@ import pandas as pd
 import sklearn
 
 from .baseline import contamination_mask, fit_all
-from .config import MODEL_VERSION, OUTPUT_DIR, BuildingConfig, DetectionConfig
+from .audit.config import ENGINE_VERSION as AUDIT_VERSION
+from .config import MODEL_VERSION, OUTPUT_DIR, V1_MODEL_VERSION, BuildingConfig, DetectionConfig
 from .detect import detect
 from .features import DAYPART_HOURS, MONTHS_AZ, build_features
 from .forecast import forecast_from_frame, forecast_summary
@@ -33,7 +34,7 @@ STAGES = [
     ("scoring", "Anomaliya qiymətləndirməsi"),
     ("events", "Hadisələrin birləşdirilməsi"),
     ("savings", "Qənaətin hesablanması"),
-    ("intelligence", "Wattson Intelligence V2: təkrarlanan israf, plasebo testi, enerji bölgüsü"),
+    ("intelligence", "Wattson Audit: cədvəl, baza yükü pilləsi, təbii eksperimentlər, enerji bölgüsü"),
     ("forecast", "Proqnoz modelinin qurulması"),
     ("evidence", "Sübutların hazırlanması"),
     ("report", "Hesabatın hazırlanması"),
@@ -72,11 +73,27 @@ def _jsonable(o: Any):
     return o
 
 
+def _run_audit(f, bcfg, ing, tariff, v1_events, v1_expected, equip) -> dict | None:
+    """Wattson Audit Engine: the authoritative analysis. Returns None when disabled (WATTSON_ENGINE=v1) or when it fails,
+    in which case the V1 result (ML baseline) is used unchanged as the fallback."""
+    if os.environ.get("WATTSON_ENGINE", "audit").lower() == "v1":
+        return None
+    from .audit import run_audit
+    try:
+        out = run_audit(f, bcfg, ing.fingerprint, tariff, v1_events=v1_events, v1_expected=v1_expected, meta=ing.metadata)
+    except Exception as e:  # noqa: BLE001 - never fail the analysis; fall back to V1 and say so
+        return {"error": f"Audit mühərriki işləmədi: {type(e).__name__}: {e}"}
+    if equip:
+        from .audit.equipment import crosscheck
+        out["intel"]["equipment_crosscheck"] = crosscheck(equip, out["intel"], bcfg, ing.metadata)
+    return out
+
+
 def _run_v2(f, clean_mask, bases, det, bcfg, dcfg, ing, tariff, v1_events) -> tuple[dict, pd.DataFrame | None]:
     """Wattson Intelligence V2 runs next to V1 on the same baseline. V1 results are never changed by it, and a
     V2 failure never fails the analysis (it is reported in the result instead). WATTSON_V2=0 disables it."""
     from .intelligence import ENGINE_VERSION, run_intelligence
-    if os.environ.get("WATTSON_V2", "1") == "0":
+    if os.environ.get("WATTSON_V2", "0") == "0":
         return {"status": "disabled", "engine_version": ENGINE_VERSION}, None
     try:
         return run_intelligence(f, clean_mask, bases, det, bcfg, dcfg, ing.fingerprint, ing.metadata, tariff, v1_events=v1_events)
@@ -151,8 +168,23 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
     done("savings", s, {"detected_excess_kwh": sav["detected_excess_kwh"]})
 
     s = stage("intelligence")
-    intel, ledger = _run_v2(f, clean_mask, bases, det, bcfg, dcfg, ing, savings_settings.tariff_azn_per_kwh, events)
-    done("intelligence", s, {"status": intel.get("status"), "official": len(intel.get("official_findings") or [])})
+    expected = det["expected"]
+    engine = "v1"
+    v1_block = None
+    audit = _run_audit(f, bcfg, ing, savings_settings.tariff_azn_per_kwh, events, det["expected"], equip)
+    if audit and "error" not in audit:
+        v1_sel = [e for e in events if e["selected"]]
+        v1_block = {"model_version": V1_MODEL_VERSION, "events": events, "savings": sav,
+                    "excess_kwh": float(sum(e["excess_kwh"] for e in v1_sel)), "selected": len(v1_sel),
+                    "role": "Ehtiyat (fallback) və müqayisə: ML baza xətti modeli"}
+        events, event_rows, expected, sav = audit["events"], audit["event_rows"], audit["expected"], audit["savings"]
+        intel, ledger = audit["intel"], audit["ledger"]
+        engine = "audit"
+    else:
+        intel, ledger = _run_v2(f, clean_mask, bases, det, bcfg, dcfg, ing, savings_settings.tariff_azn_per_kwh, events)
+        if audit and "error" in audit:
+            intel = {**intel, "audit_error": audit["error"]}
+    done("intelligence", s, {"engine": engine, "official": sum(1 for e in events if e["selected"])})
 
     s = stage("forecast")
     try:
@@ -162,11 +194,10 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
     done("forecast", s, {"status": fc.get("status")})
 
     s = stage("evidence")
-    expected = det["expected"]
     resid = f.energy_kwh - expected
     ev_flag = np.full(len(f), "", dtype=object)
-    for e in sorted(det["events"], key=lambda e: -e.rank):
-        ev_flag[e.row_index] = e.eid
+    for e in sorted(events, key=lambda e: -e["rank"]):
+        ev_flag[event_rows.get(e["eid"], [])] = e["eid"]
     ts_out = {
         "ts": f.ts.dt.strftime("%Y-%m-%dT%H:%M").tolist(),
         "actual": f.energy_kwh.round(3).tolist(),
@@ -204,7 +235,8 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
         "dataset_name": filename,
         "dataset_fingerprint": ing.fingerprint,
         "created_at": datetime.now().isoformat(timespec="seconds"),
-        "model_version": MODEL_VERSION,
+        "model_version": AUDIT_VERSION if engine == "audit" else V1_MODEL_VERSION,
+        "engine": engine,
         "software": {"python": platform.python_version(), "pandas": pd.__version__, "numpy": np.__version__,
                      "scikit_learn": sklearn.__version__},
         "model_parameters": dcfg.model_dump(),
@@ -240,12 +272,15 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
         "series_info": det["series_info"],
         "validation_metadata": {"baseline_cv": cv},
         "intelligence": intel,
+        "v1": v1_block,
         "timings_s": timings,
         "limitations": [
             "Ölçmələr bina səviyyəsində ümumi sayğacdandır; tapıntını konkret avadanlığa və ya mərtəbəyə aid etmək mümkün deyil.",
             "Səbəblər mühəndis fərziyyəsidir və sahədə yoxlanılmalıdır (Təsdiqlənməlidir).",
             "Daxili temperatur, avadanlıq cədvəlləri və otaq sahələri ölçülməyib — rəqəmsal əkizdə simulyasiya olunur.",
             "Etibar göstəricisi evristik birləşmədir, düzgünlük ehtimalı deyil.",
+            ("İl boyu təkrarlanan israf ML baza xəttinin 'normal' kimi öyrənə biləcəyi davranışdır; Audit mühərriki onu boş bina səviyyəsi, "
+             "insan payı və israfın olmadığı nəzarət günləri (təbii eksperiment) ilə ayrıca ölçür.") if engine == "audit" else
             "Baza xətti 'normal' istehlakı tarixi məlumatdan öyrənir; il boyu davam edən sistematik israf yalnız rejimlərarası müqayisə ilə aşkarlana bilər.",
         ],
     }
@@ -263,7 +298,7 @@ def run_analysis(data: bytes, filename: str, bcfg: BuildingConfig | None = None,
     f_out["event_id"] = ev_flag
     f_out.to_csv(out_dir / "cleaned_with_baseline.csv", index=False, encoding="utf-8-sig")
     if ledger is not None:
-        ledger.to_csv(out_dir / "ledger_v2.csv", index=False, encoding="utf-8-sig")
+        ledger.to_csv(out_dir / ("ledger.csv" if engine == "audit" else "ledger_v2.csv"), index=False, encoding="utf-8-sig")
     from .export import write_exports
     write_exports(result, out_dir, f_out)
     done("report", s)

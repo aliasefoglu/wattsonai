@@ -788,6 +788,9 @@ async def savings_compute(body: SavingsIn):
     f["occupancy"] = f.occupancy.astype(float)
     if body.settings.tariff_azn_per_kwh is None:          # one tariff everywhere
         body.settings.tariff_azn_per_kwh = current_tariff()
+    if r.get("engine") == "audit":                         # authoritative engine: official waste x implementation rate
+        from .audit import AuditConfig, scenario_savings
+        return scenario_savings(r["events"], AuditConfig(), body.settings.tariff_azn_per_kwh, body.settings.recovery_overrides)
     return compute_savings(r["events"], f, pd.Series(ts["expected"], dtype=float), body.settings, rows, r.get("equipment"))
 
 

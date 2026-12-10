@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
-MODEL_VERSION = "wattson-hybrid-1.0.0"
+MODEL_VERSION = "wattson-audit-3.0.0"      # authoritative engine (audit); V1 kept as fallback
+V1_MODEL_VERSION = "wattson-hybrid-1.0.0"
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("ENERGENIUS_DATA_DIR", ROOT / "data"))

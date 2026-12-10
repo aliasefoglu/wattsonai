@@ -62,7 +62,13 @@ def v2_facts(res: dict) -> dict:
             "qənaət_ssenariləri": {s["label"]: {"icra_faizi": s["implementation_rate"], "kVt_saat": _r(s["energy_saving_kwh"], 0),
                                                 "AZN": _r(s["money_saving_azn"], 2) if s["money_saving_azn"] is not None else None}
                                    for s in sv.values()},
-            "qeyd": "V2 V1 ilə yanaşı işləyir; etibar ehtimal faizi deyil; səbəblər ehtimaldır və yoxlanılmalıdır."}
+            **({"kateqoriyalar_kVt_saat": {k: _r(x, 0) for k, x in (tot.get("by_category") or {}).items()},
+                "ümumi_istehlakdan_pay_faiz": _r(tot["official_kwh"] / tot["total_consumption_kwh"] * 100, 2) if tot.get("total_consumption_kwh") else None,
+                "əlavə_araşdırılmalı": [{"həftə": x["period"], "kənarlaşma_faiz": _r(x["deviation"] * 100, 0), "qərar": x["decision"]}
+                                        for x in v.get("additional_candidates") or []]} if v.get("authoritative") else {}),
+            "qeyd": ("Bu, rəsmi analiz nəticəsidir (Wattson Audit); bütün səhifələr və Excel eyni rəqəmləri göstərir. Etibar ehtimal faizi deyil; "
+                     "səbəblər ehtimaldır və sahədə yoxlanılmalıdır." if v.get("authoritative") else
+                     "V2 V1 ilə yanaşı işləyir; etibar ehtimal faizi deyil; səbəblər ehtimaldır və yoxlanılmalıdır.")}
 
 
 def overview(res: dict) -> dict:

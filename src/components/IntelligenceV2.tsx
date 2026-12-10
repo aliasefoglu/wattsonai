@@ -182,23 +182,29 @@ function Savings({ v }: { v: IntelligenceV2 }) {
 export function IntelligenceV2Panel({ analysis }: { analysis: Analysis }) {
   const v = analysis.intelligence
   const [open, setOpen] = useState<string | null>(null)
-  const [section, setSection] = useState<'findings' | 'explained' | 'savings' | 'compare'>('findings')
+  const [section, setSection] = useState<'findings' | 'explained' | 'additional' | 'equipment' | 'savings' | 'compare'>('findings')
   const official = useMemo(() => (v?.official_findings ?? []).slice().sort((x, y) => x.start.localeCompare(y.start) || x.end.localeCompare(y.end)), [v])
   if (!v) return null
   if (v.status !== 'ok') {
     return (
       <section className="rounded-[20px] bg-surface p-6 shadow-[var(--shadow-ds)]">
-        <h2 className="text-[18px] font-semibold text-heading">Wattson Intelligence V2</h2>
+        <h2 className="text-[18px] font-semibold text-heading">Wattson Intelligence</h2>
         <p className="mt-2 text-[14px] text-body">{v.status === 'disabled' ? 'V2 mühərriki söndürülüb.' : (v.reason ?? 'V2 nəticəsi mövcud deyil.')} V1 nəticələri dəyişməyib.</p>
       </section>
     )
   }
   const t = v.totals!
   const base = v.savings?.scenarios.base
+  const audit = !!v.authoritative
+  const title = audit ? 'Wattson Audit — rəsmi analiz' : 'Wattson Intelligence V2'
+  const extra = v.additional_candidates ?? []
+  const eq = v.equipment_crosscheck
   const warn = v.building_profile?.warnings ?? []
   const tabs: [typeof section, string][] = [
     ['findings', `Rəsmi tapıntılar (${official.length})`],
     ['explained', `Səbəbi olan artımlar (${v.explained_increases?.count ?? 0})`],
+    ...(audit ? ([['additional', `Əlavə araşdırılmalı (${extra.length})`]] as [typeof section, string][]) : []),
+    ...(eq ? ([['equipment', 'Avadanlıq yoxlaması']] as [typeof section, string][]) : []),
     ['savings', 'Qənaət ssenariləri'],
     ['compare', 'V1 ilə müqayisə'],
   ]
@@ -207,11 +213,12 @@ export function IntelligenceV2Panel({ analysis }: { analysis: Analysis }) {
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div>
           <h2 id="v2-title" className="text-[20px] font-semibold text-heading">
-            Wattson Intelligence V2
+            {title}
           </h2>
           <p className="mt-1 max-w-[760px] text-[14px] text-body">
-            Təkrarlanan israf (boş bina istinadı ilə) və müvəqqəti anomaliyalar (plasebo testi ilə) — vahid enerji bölgüsü, ikiqat hesablama olmadan. V1 ilə yanaşı müqayisə
-            rejimində işləyir.
+            {audit
+              ? 'Boş bina səviyyəsi, insan payı, eyni temperaturda müqayisə və israfın olmadığı nəzarət günləri (təbii eksperiment) ilə ölçülmüş artıq istehlak — vahid saatlıq enerji bölgüsü, ikiqat hesablama olmadan. Bütün səhifələr, Excel, çatbot və xəbərdarlıqlar bu nəticədən istifadə edir.'
+              : 'Təkrarlanan israf (boş bina istinadı ilə) və müvəqqəti anomaliyalar (plasebo testi ilə) — vahid enerji bölgüsü, ikiqat hesablama olmadan. V1 ilə yanaşı müqayisə rejimində işləyir.'}
           </p>
         </div>
         <span className="text-[12.5px] text-muted">{v.engine_version}</span>
@@ -241,6 +248,28 @@ export function IntelligenceV2Panel({ analysis }: { analysis: Analysis }) {
           </div>
         ))}
       </div>
+      {t.by_category && (
+        <div className="scroll-thin mt-3 overflow-x-auto">
+          <table className="tbl num">
+            <thead>
+              <tr>
+                <th>Kateqoriya</th>
+                <th className="text-right">Artıq istehlak (kVt·saat)</th>
+                <th className="text-right">Ümumi istehlakdan payı</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(t.by_category).map(([k, val]) => (
+                <tr key={k}>
+                  <td>{k}</td>
+                  <td className="text-right">{num(val)}</td>
+                  <td className="text-right">{analysis.kpis.total_kwh ? `${num((val / analysis.kpis.total_kwh) * 100, 2)}%` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <p className="mt-2 flex items-center gap-1.5 text-[12.5px] text-muted">
         <ShieldCheck size={14} className="text-brand" />
         {v.ledger_checks?.per_interval_within_eligible && v.ledger_checks?.official_matches_ledger
@@ -343,6 +372,79 @@ export function IntelligenceV2Panel({ analysis }: { analysis: Analysis }) {
             </table>
           </div>
           <p className="mt-2 text-[12.5px] text-muted">{v.explained_increases?.note}</p>
+        </div>
+      )}
+
+      {section === 'additional' && (
+        <div className="mt-4">
+          <p className="text-[13.5px] text-body">
+            Bu dövrlər yoxlanılıb, lakin sübut rəsmi həddə çatmır və ya artım deyil. Heç biri rəsmi cəmə, qənaətə və ya xəbərdarlıqlara daxil edilmir — sahədə yoxlamaq üçün siyahıdır.
+          </p>
+          {extra.length === 0 ? (
+            <p className="mt-3 text-[13.5px] text-muted">Əlavə araşdırılmalı dövr yoxdur.</p>
+          ) : (
+            <div className="scroll-thin -mx-6 mt-3 overflow-x-auto">
+              <table className="tbl num">
+                <thead>
+                  <tr>
+                    <th>Həftə</th>
+                    <th>Günün hissəsi</th>
+                    <th className="text-right">Kənarlaşma</th>
+                    <th className="text-right">Temperatur</th>
+                    <th>Qərar</th>
+                    <th>İzah</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {extra.map((x) => (
+                    <tr key={x.period + x.decision}>
+                      <td className="whitespace-nowrap">{x.period}</td>
+                      <td>{x.daypart}</td>
+                      <td className="text-right">{`${x.deviation > 0 ? '+' : ''}${num(x.deviation * 100)}%`}</td>
+                      <td className="text-right">{num(x.temp_c, 1)} °C</td>
+                      <td>{x.decision}</td>
+                      <td className="max-w-[420px] text-body">{x.text}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {section === 'equipment' && eq && (
+        <div className="mt-4">
+          <p className="text-[13.5px] text-body">
+            Sahə {num(eq.area_m2)} m², işçi sayı {num(eq.staff)}; intensivlik {num(eq.intensity_kwh_per_m2, 1)} kVt·saat/m². Avadanlıq cəmi saatlıq cəmlə{' '}
+            {eq.matches_hourly_total ? 'üst-üstə düşür' : 'fərqlənir'}. {eq.note}
+          </p>
+          <div className="scroll-thin -mx-6 mt-3 overflow-x-auto">
+            <table className="tbl num">
+              <thead>
+                <tr>
+                  <th>Qrup</th>
+                  <th className="text-right">İllik, kVt·saat</th>
+                  <th className="text-right">Pay</th>
+                  <th className="text-right">kVt·saat/m²</th>
+                  <th className="text-right">Aid edilən tapıntılar</th>
+                  <th>Qeyd</th>
+                </tr>
+              </thead>
+              <tbody>
+                {eq.groups.map((g) => (
+                  <tr key={g.group}>
+                    <td>{g.group}</td>
+                    <td className="text-right">{num(g.annual_kwh)}</td>
+                    <td className="text-right">{g.share_pct != null ? `${num(g.share_pct, 1)}%` : '—'}</td>
+                    <td className="text-right">{num(g.kwh_per_m2, 1)}</td>
+                    <td className="text-right">{g.related_findings_kwh ? num(g.related_findings_kwh) : '—'}</td>
+                    <td className="max-w-[360px] text-body">{g.plausible ? g.note : `Diqqət: ${g.note}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
