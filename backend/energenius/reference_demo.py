@@ -109,6 +109,118 @@ def build(run_dir: Path, reference_xlsx: Path, out_dir: Path, tariff: float = 0.
     return res
 
 
+ENG_LABEL = "Referans analizi"
+_MEASURE = {"səhər tezdən": "Səhər", "axşam": "Axşam", "bütün gün": "24 saatlıq", "qeyri-iş günü": "Həftəsonu",
+            "iş saatları": "İş saatları", "gecə": "Gecə"}
+
+
+def _ref_rows(label) -> list[int]:
+    s = str(label).replace("–", "-")
+    if "-" in s:
+        a, b = s.split("-", 1)
+        return list(range(int(a), int(b) + 1))
+    return [int(float(s))]
+
+
+def build_engineering(eng_base: dict, ref_dir: Path, reference_xlsx: Path, area_m2: float = 27900.0) -> dict:
+    """Engineering page view of the reference findings table (static; labelled "Referans analizi").
+
+    Findings, kWh, savings factors, confidence and method notes come from the reference workbook; hourly data, the
+    temperature model and the engineering references come from the dataset's own engineering run (eng_base)."""
+    r = json.loads((ref_dir / "result.json").read_text(encoding="utf-8"))
+    ts = json.loads((ref_dir / "timeseries.json").read_text(encoding="utf-8"))
+    rows_map = json.loads((ref_dir / "event_rows.json").read_text(encoding="utf-8"))
+    tariff = float(r["reference_demo"]["tariff"])
+    actual = np.asarray(ts["actual"], float)
+    alloc_all = np.clip(actual - np.asarray(ts["expected"], float), 0, None)
+    temp = np.asarray(ts["temperature"], float)
+    tsx = pd.to_datetime(pd.Series(ts["ts"]))
+    qs = pd.read_excel(reference_xlsx, "Qənaət", header=None)
+    factors = {}
+    for _, q in qs.iterrows():
+        name = str(q[0])
+        for dp, pre in _MEASURE.items():
+            if name.startswith(pre) and isinstance(q[3], (int, float)):
+                factors[dp] = (float(q[3]), name)
+    mt = pd.read_excel(reference_xlsx, "Metod və etibar", header=None)
+    method = {}
+    for _, m in mt.iterrows():
+        try:
+            nums = _ref_rows(m[0])
+        except (ValueError, TypeError):
+            continue
+        for n in nums:
+            method[n] = {"name": str(m[1]), "range": str(m[3]), "confidence": str(m[4]), "how": str(m[5])}
+    row_waste = np.zeros(len(actual))
+    row_sav = np.zeros(len(actual))
+    findings = []
+    for i, ev in enumerate(r["events"], 1):
+        rr = np.asarray(rows_map.get(ev["eid"], []), int)
+        kwh = float(ev["excess_kwh"])
+        w = alloc_all[rr] if len(rr) else np.array([])
+        w = w / w.sum() * kwh if len(rr) and w.sum() > 0 else (np.full(len(rr), kwh / len(rr)) if len(rr) else w)
+        fac, measure = factors.get(ev["daypart"], (0.7, "—"))
+        row_waste[rr] += w
+        row_sav[rr] += w * fac
+        act = actual[rr]
+        hrs = tsx.iloc[rr[w > 0]].dt.hour if len(rr) else pd.Series([], dtype=int)
+        hs = sorted(set(int(h) for h in hrs))
+        if hs and hs[0] == 0 and hs[-1] == 23 and len(hs) < 24:      # band crosses midnight (e.g. 23:00–04:59)
+            hours = f"{min(h for h in hs if h >= 12):02d}:00–{max(h for h in hs if h < 12):02d}:59"
+        else:
+            hours = f"{hs[0]:02d}:00–{hs[-1]:02d}:59" if hs else "—"
+        days = pd.Series(w, index=tsx.iloc[rr].dt.strftime("%Y-%m-%d").values).groupby(level=0).sum() if len(rr) else pd.Series(dtype=float)
+        days = days[days > 0]
+        mm = method.get(i, {})
+        n = max(len(rr), 1)
+        findings.append({
+            "id": ev["eid"], "start": ev["start"], "end": ev["end"], "band": ev["daypart"], "kind": ev.get("kind", "period"),
+            "days": int(len(days)), "hours": hours, "waste_kwh": kwh, "waste_azn": kwh * tariff,
+            "savings_kwh": kwh * fac, "savings_azn": kwh * fac * tariff,
+            "cause": ev["hypothesis"]["cause"], "evidence": ev["evidence_short"],
+            "equipment": ev.get("category_label") or mm.get("name", "—"),
+            "type": f"Etibar: {mm.get('confidence', '—')} · diapazon {mm.get('range', '—')} kVt·saat",
+            "mechanism": f"{measure} (qarşısı alınan pay {fac:.0%})",
+            "mean_T": float(np.nanmean(temp[rr])) if len(rr) else 0.0,
+            "actual_kwh_h": float(act.sum() / n), "theoretical_kwh_h": float((act.sum() - kwh) / n),
+            "rel_excess": kwh / (act.sum() - kwh) if act.sum() > kwh else 0.0,
+            "daily": [{"date": d, "waste_kwh": float(v)} for d, v in days.items()],
+            "wattson_overlap": [ev["eid"]],
+        })
+    total = float(actual.sum())
+    waste = float(sum(f["waste_kwh"] for f in findings))
+    sav = float(sum(f["savings_kwh"] for f in findings))
+    month = tsx.dt.month.values
+    base_m = {m["month"]: m for m in eng_base["monthly"]}
+    monthly = []
+    for mo in sorted(set(month)):
+        k = month == mo
+        a, wv, sv = float(actual[k].sum()), float(row_waste[k].sum()), float(row_sav[k].sum())
+        b = base_m.get(int(mo), {})
+        monthly.append({**b, "month": int(mo), "actual_kwh": a, "theoretical_kwh": a - wv, "minimum_kwh": a - wv,
+                        "waste_kwh": wv, "savings_kwh": sv, "savings_azn": sv * tariff, "waste_pct": round(wv / a * 100, 2) if a else None})
+    ind = json.loads(json.dumps(eng_base["indicators"]))
+    eui = ind["annual_kwh"] / area_m2
+    ind.update(area_m2=area_m2, eui_kwh_m2=eui, eui_vs_benchmark_pct=eui / ind["benchmark_elec_kwh_m2"] * 100)
+    v = ind.get("ventilation") or {}
+    if v:
+        v["area_m2"] = area_m2
+        v["area_l_s"] = v["l_s_m2"] * area_m2
+        v["required_l_s"] = (v.get("people_l_s") or 0) + v["area_l_s"]
+    source = f"{ENG_LABEL}: {reference_xlsx.name}"
+    out = {**eng_base, "analysis_id": REF_ID, "method_version": source, "reference_label": ENG_LABEL, "reference_source": source,
+           "tariff_azn_per_kwh": tariff, "findings": findings, "monthly": monthly, "indicators": ind,
+           "nonwork_accounting": None, "comparison": None,
+           "totals": {**eng_base["totals"], "actual_kwh": total, "theoretical_kwh": total - waste, "minimum_kwh": total - waste,
+                      "waste_kwh": waste, "waste_pct": waste / total * 100, "savings_kwh": sav, "savings_pct": sav / total * 100,
+                      "waste_azn": round(waste * tariff, 2), "savings_azn": round(sav * tariff, 2),
+                      "candidates": len(findings), "official": len(findings), "excluded_candidates_kwh": 0.0},
+           "assumptions": [{"topic": f"{n}. {m['name']}", "text": f"{m['how']} Diapazon: {m['range']} kVt·saat. Etibar: {m['confidence']}."}
+                           for n, m in sorted(method.items())]
+                          + [{"topic": "Tarif", "text": f"{tariff:.3f} AZN/kVt·saat"}]}
+    return out
+
+
 def install(template_dir: Path, runs_dir: Path) -> bool:
     """Copy the prebuilt reference run into a workspace's runs folder (idempotent)."""
     if not (template_dir / "result.json").exists():

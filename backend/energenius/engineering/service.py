@@ -332,7 +332,7 @@ def write_excel(path: Path, res: dict) -> Path:
                  ["№", "Başlanğıc", "Son", "Günün hissəsi", "Artıq istehlak, kVt·saat", "Ehtimal olunan səbəb", "Sübut", "Avadanlıq qrupu", "Növ",
                   "Həll mexanizmi", "Qənaət, kVt·saat", f"Qənaət, AZN ({t:.3f} AZN/kVt·saat)", "Wattson modeli ilə üst-üstə düşən tapıntılar"],
                  rows, [5, 12, 12, 14, 14, 38, 70, 22, 20, 18, 14, 14, 22],
-                 note="Müstəqil metodologiya (change-point + adam başına referans). Wattson AI əsas modelinin nəticələrini əvəz etmir.")
+                 note=res.get("reference_source") or "Müstəqil metodologiya (change-point + adam başına referans). Wattson AI əsas modelinin nəticələrini əvəz etmir.")
     tt = res["totals"]
     ws.cell(row=last + 1, column=4, value="Cəmi").font = Font(bold=True)
     ws.cell(row=last + 1, column=5, value=round(tt["waste_kwh"], 1)).font = Font(bold=True)

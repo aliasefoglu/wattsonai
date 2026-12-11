@@ -102,14 +102,14 @@ def _state() -> dict:
         sf = Path(os.fspath(STATE_FILE))
         st = _read_json(STATE_FILE, {}) if sf.exists() else {}
         busy = (st.get("last_job") or {}).get("status") == "running"
-        if st.get("reference_demo_v") != 3 and not busy:     # once per workspace (existing visitors included)
+        if st.get("reference_demo_v") != 4 and not busy:     # once per workspace (existing visitors included)
             from . import reference_demo
             try:
                 dst = Path(os.fspath(RUNS)) / reference_demo.REF_ID
                 shutil.rmtree(dst, ignore_errors=True)             # always the current template
                 _cache.pop(str(dst / "result.json"), None)
                 if reference_demo.install(REF_TEMPLATE, Path(os.fspath(RUNS))):
-                    st.update(active_analysis=reference_demo.REF_ID, active_dataset=None, current_dataset=None, reference_demo_v=3)
+                    st.update(active_analysis=reference_demo.REF_ID, active_dataset=None, current_dataset=None, reference_demo_v=4)
                     sf.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError:
                 pass
@@ -2009,6 +2009,8 @@ async def engineering_run(body: EngRunIn):
     r = active_result()
     if not r or r["analysis_id"] != _safe_id(body.analysis_id):
         raise HTTPException(409, "Bu analiz aktiv deyil.")
+    if r["analysis_id"] == reference_demo.REF_ID:
+        raise HTTPException(409, "Referans analizi statikdir; yenidən hesablanmır.")
     res_dir = _eng_dir(r["analysis_id"])
     key = str(Path(os.fspath(res_dir)))
     with _eng_lock:

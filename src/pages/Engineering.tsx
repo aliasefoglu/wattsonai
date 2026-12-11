@@ -62,13 +62,15 @@ interface EngResult {
   assumptions: { topic: string; text: string }[]
   audit: { topic: string; before: string; fix: string }[]
   references: { id: string; title: string; publisher: string; edition: string; category: string; parameter: string; value: string; used_for: string; status_label: string; url: string | null }[]
+  reference_label?: string
+  reference_source?: string
 }
 type Status = { status: 'none' } | { status: 'running'; elapsed_s: number } | { status: 'error'; error: string } | { status: 'done'; result: EngResult }
 
 const azn = (x: number) => `${x.toLocaleString('az-AZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AZN`
 const period = (a: string, b: string) => (a === b ? dateAz(a) : `${dateAz(a)} — ${dateAz(b)}`)
 
-function Findings({ rows }: { rows: EngFinding[] }) {
+function Findings({ rows, refIds = false }: { rows: EngFinding[]; refIds?: boolean }) {
   const [open, setOpen] = useState<string | null>(null)
   return (
     <div className="overflow-x-auto">
@@ -82,7 +84,7 @@ function Findings({ rows }: { rows: EngFinding[] }) {
             <th className="pr-2">Ehtimal olunan səbəb</th>
             <th className="pr-2 text-right">Qənaət, kVt·saat</th>
             <th className="pr-2 text-right">Qənaət, AZN</th>
-            <th className="pr-2">Wattson ilə</th>
+            <th className="pr-2">{refIds ? 'ID' : 'Wattson ilə'}</th>
             <th />
           </tr>
         </thead>
@@ -173,6 +175,9 @@ function EngineeringInner() {
     }
   }
   const r = st?.status === 'done' ? st.result : null
+  const ref = r?.reference_label ? r : null
+  const mp = ref ? undefined : ('model' as const)
+  const refTag = <span className="text-[11.5px] text-slate-2">{ref?.reference_label}</span>
   return (
     <>
       <PageHeader
@@ -186,12 +191,14 @@ function EngineeringInner() {
                 <Download size={15} /> Excel ixracı
               </a>
             )}
-            <button className="btn btn-primary" onClick={run} disabled={st?.status === 'running'}>
-              {r ? <RefreshCw size={15} /> : <Play size={15} />} {r ? 'Yenidən hesabla' : 'Mühəndislik analizini başlat'}
-            </button>
+            {!ref && (
+              <button className="btn btn-primary" onClick={run} disabled={st?.status === 'running'}>
+                {r ? <RefreshCw size={15} /> : <Play size={15} />} {r ? 'Yenidən hesabla' : 'Mühəndislik analizini başlat'}
+              </button>
+            )}
           </div>
         }
-        badges={<Prov kind="model" />}
+        badges={ref ? refTag : <Prov kind="model" />}
       />
       {err && <Notice tone="error">{err}</Notice>}
       {!st && <Spinner label="Yüklənir…" />}
@@ -209,19 +216,19 @@ function EngineeringInner() {
       {r && (
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi label="İsraf (müstəqil model)" value={num(r.totals.waste_kwh)} unit="kVt·saat" sub={`${num(r.totals.waste_pct, 2)}% · ${azn(r.totals.waste_azn)}`} prov="model" />
-            <Kpi label="Qənaət olunmalı" value={num(r.totals.savings_kwh)} unit="kVt·saat" sub={`${azn(r.totals.savings_azn)} · tarif ${r.tariff_azn_per_kwh} AZN/kVt·saat`} prov="model" tone="good" />
-            <Kpi label="Rəsmi tapıntılar" value={`${r.totals.official}`} sub={`${r.totals.candidates} namizəddən · limit 25`} prov="model" />
+            <Kpi label={ref ? 'İsraf' : 'İsraf (müstəqil model)'} value={num(r.totals.waste_kwh)} unit="kVt·saat" sub={`${num(r.totals.waste_pct, 2)}% · ${azn(r.totals.waste_azn)}`} prov={mp} />
+            <Kpi label="Qənaət olunmalı" value={num(r.totals.savings_kwh)} unit="kVt·saat" sub={`${azn(r.totals.savings_azn)} · tarif ${r.tariff_azn_per_kwh} AZN/kVt·saat`} prov={mp} tone="good" />
+            <Kpi label="Rəsmi tapıntılar" value={`${r.totals.official}`} sub={ref ? ref.reference_label : `${r.totals.candidates} namizəddən · limit 25`} prov={mp} />
             <Kpi
               label="Enerji intensivliyi"
-              value={r.indicators.eui_kwh_m2 != null ? num(r.indicators.eui_kwh_m2, 1) : '—'}
+              value={r.indicators.eui_kwh_m2 != null ? num(r.indicators.eui_kwh_m2, ref ? 2 : 1) : '—'}
               unit="kVt·saat/m²·il"
-              sub={r.indicators.eui_vs_benchmark_pct != null ? `CIBSE TM46 elektrik benchmark-ının ${num(r.indicators.eui_vs_benchmark_pct, 0)}%-i (95)` : 'Sahə məlum deyil'}
-              prov="model"
+              sub={r.indicators.eui_vs_benchmark_pct != null ? `${ref ? `Sahə ${num(r.indicators.area_m2 ?? 0)} m² · ` : ''}CIBSE TM46 elektrik benchmark-ının ${num(r.indicators.eui_vs_benchmark_pct, 0)}%-i (95)` : 'Sahə məlum deyil'}
+              prov={mp}
             />
           </div>
           <Card title={`Rəsmi tapıntılar (${r.findings.length} / ən çox 25)`} subtitle={`${period(r.period.start, r.period.end)} · istifadə olunan saatlar ${num(r.data.hours_used)} / ${num(r.data.hours_total)}`} pad={false}>
-            <div className="px-4 py-2">{r.findings.length ? <Findings rows={r.findings} /> : <p className="py-4 text-[13px] text-slate">Müstəqil model əhəmiyyətli israf dövrü tapmadı.</p>}</div>
+            <div className="px-4 py-2">{r.findings.length ? <Findings rows={r.findings} refIds={!!ref} /> : <p className="py-4 text-[13px] text-slate">Müstəqil model əhəmiyyətli israf dövrü tapmadı.</p>}</div>
           </Card>
           {r.nonwork_accounting && (
             <Card title="Qeyri-iş günləri: enerji bölgüsü" subtitle="Hər kVt·saatın bir sahibi var: epizodlar yalnız adi səviyyədən yuxarı hissəni, il boyu tapıntı qalanını sayır" actions={<Prov kind="model" />}>
@@ -302,7 +309,7 @@ function EngineeringInner() {
             </div>
           </Card>
           <div className="grid gap-5 xl:grid-cols-2">
-            <Card title="Fərziyyələr" actions={<Prov kind="assumption" />}>
+            <Card title={ref ? 'Metod və etibar' : 'Fərziyyələr'} actions={ref ? refTag : <Prov kind="assumption" />}>
               <dl className="space-y-2 text-[12.5px]">
                 {r.assumptions.map((x) => (
                   <div key={x.topic}><dt className="font-semibold text-navy">{x.topic}</dt><dd className="text-slate">{x.text}</dd></div>
@@ -332,7 +339,7 @@ function EngineeringInner() {
               </table>
             </div>
           </Card>
-          <p className="text-[11.5px] text-slate-2">Metod versiyası {r.method_version}. Qiymətləndirmələr modelə əsaslanır, zəmanət deyil. Səbəb və avadanlıq bina səviyyəli sayğacdan çıxarılmış əsaslandırılmış fərziyyədir.</p>
+          <p className="text-[11.5px] text-slate-2">{ref ? ref.reference_source : `Metod versiyası ${r.method_version}. Qiymətləndirmələr modelə əsaslanır, zəmanət deyil. Səbəb və avadanlıq bina səviyyəli sayğacdan çıxarılmış əsaslandırılmış fərziyyədir.`}</p>
         </div>
       )}
     </>
