@@ -80,7 +80,7 @@ if ($keepTunnel) { Ok "Movcud tunnel saxlanildi: $tunnel" }
 else {
   $cfLog = Join-Path $run 'cloudflared.log'
   Remove-Item $cfLog -ErrorAction SilentlyContinue
-  $cf = Start-Process cloudflared -ArgumentList 'tunnel','--no-autoupdate','--url',"http://127.0.0.1:$port",'--logfile',$cfLog `
+  $cf = Start-Process cloudflared -ArgumentList 'tunnel','--no-autoupdate','--protocol','http2','--url',"http://127.0.0.1:$port",'--logfile',$cfLog `
         -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $run 'cloudflared.err.log') -RedirectStandardOutput (Join-Path $run 'cloudflared.out.log')
   $cf.Id | Out-File (Join-Path $run 'cloudflared.pid') -Encoding ascii
   $tunnel = $null
