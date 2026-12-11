@@ -3,7 +3,7 @@
     "rewrites":  [
                      {
                          "source":  "/api/:path*",
-                         "destination":  "https://doors-composer-varying-component.trycloudflare.com/api/:path*"
+                         "destination":  "https://ste-seriously-mount-rankings.trycloudflare.com/api/:path*"
                      },
                      {
                          "source":  "/((?!api/).*)",
