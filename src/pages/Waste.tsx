@@ -690,6 +690,13 @@ function WasteInner() {
       </section>
 
       <div className="mt-10 space-y-6">
+{a.reference_demo && (
+          <div className="rounded-2xl bg-[#FFF4E0] px-4 py-3 text-[13.5px] text-[#8A5A00]">
+            <b>{a.reference_demo.label}</b> · Ümumi istehlak {num(a.reference_demo.total_kwh, 2)} kVt·saat · Ümumi israf {num(a.reference_demo.excess_kwh)} kVt·saat ·
+            İsraf faizi {num(a.reference_demo.waste_share * 100, 2)}% · Tapıntı sayı {a.reference_demo.findings} · İsrafın maliyyə dəyəri {num(a.reference_demo.waste_cost_azn, 2)} AZN
+            <div className="mt-1 text-[12.5px]">{a.reference_demo.note}</div>
+          </div>
+        )}
         <IntelligenceV2Panel analysis={a} />
         <Disclosure title="Zaman xətti" hint="Tapıntıların il ərzində yerləşməsi, gün hissələri üzrə">
           <WasteTimeline events={list} start={a.dataset_period.start} end={a.dataset_period.end} onPick={pick} />

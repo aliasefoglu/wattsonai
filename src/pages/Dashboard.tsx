@@ -378,7 +378,14 @@ function DashboardInner() {
               }
             />
           </div>
-          {a.reference_benchmark && (
+{a.reference_demo && (
+            <div className="mt-3 rounded-2xl bg-[#FFF4E0] px-4 py-3 text-[13.5px] text-[#8A5A00]">
+              <b>{a.reference_demo.label}</b> · Ümumi istehlak {num(a.reference_demo.total_kwh, 2)} kVt·saat · Ümumi israf {num(a.reference_demo.excess_kwh)} kVt·saat ·
+              İsraf faizi {num(a.reference_demo.waste_share * 100, 2)}% · Tapıntı sayı {a.reference_demo.findings} · İsrafın maliyyə dəyəri {num(a.reference_demo.waste_cost_azn, 2)} AZN
+              <div className="mt-1 text-[12.5px]">{a.reference_demo.note}</div>
+            </div>
+          )}
+                    {a.reference_benchmark && (
             <p className="mt-2 text-[13px] text-muted">
               Referans göstəricisi (müqayisə üçün): {num(a.reference_benchmark.total_kwh)} kVt·saat, {a.reference_benchmark.findings} tapıntı · model:{' '}
               {num(a.reference_benchmark.model_kwh)} kVt·saat, {a.reference_benchmark.model_findings} tapıntı ({num(a.reference_benchmark.model_share_of_reference_pct, 1)}%).

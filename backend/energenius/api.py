@@ -92,7 +92,19 @@ def _read_json(p: Path, default):
         return default
 
 
+REF_TEMPLATE = Path(__file__).resolve().parents[2] / "data" / "reference-demo" / "run"
+
+
 def _state() -> dict:
+    # public demo: a new visitor starts with the labelled static "Referans demo analizi" (if its template was built);
+    # uploading a dataset replaces it with the live model's own analysis
+    if demo.ENABLED and demo.SESSION.get() and not Path(os.fspath(STATE_FILE)).exists():
+        from . import reference_demo
+        try:
+            if reference_demo.install(REF_TEMPLATE, Path(os.fspath(RUNS))):
+                Path(os.fspath(STATE_FILE)).write_text(json.dumps({"active_analysis": reference_demo.REF_ID}), encoding="utf-8")
+        except OSError:
+            pass
     return _read_json(STATE_FILE, {})
 
 
@@ -576,7 +588,7 @@ def _summary(r: dict) -> dict:
             "dataset_period", "building_configuration", "preprocessing_summary", "quality_issues", "transformations", "schema", "kpis",
             "monthly", "events", "savings", "equipment", "equipment_check", "baselines", "series_info", "validation_metadata",
             "timings_s", "limitations", "model_parameters", "software", "contamination_log", "forecast",
-            "intelligence", "engine", "reference_benchmark")
+            "intelligence", "engine", "reference_benchmark", "reference_demo")
     out = {k: r.get(k) for k in keys}
     if r.get("v1"):          # fallback/comparison model: headline numbers only
         out["v1"] = {k: r["v1"].get(k) for k in ("model_version", "excess_kwh", "selected", "role")}
