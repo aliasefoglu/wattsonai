@@ -575,8 +575,11 @@ def _summary(r: dict) -> dict:
     keys = ("analysis_id", "dataset_id", "dataset_name", "dataset_fingerprint", "config_hash", "status", "created_at", "model_version",
             "dataset_period", "building_configuration", "preprocessing_summary", "quality_issues", "transformations", "schema", "kpis",
             "monthly", "events", "savings", "equipment", "equipment_check", "baselines", "series_info", "validation_metadata",
-            "timings_s", "limitations", "model_parameters", "software", "contamination_log", "forecast")
+            "timings_s", "limitations", "model_parameters", "software", "contamination_log", "forecast",
+            "intelligence", "engine", "reference_benchmark")
     out = {k: r.get(k) for k in keys}
+    if r.get("v1"):          # fallback/comparison model: headline numbers only
+        out["v1"] = {k: r["v1"].get(k) for k in ("model_version", "excess_kwh", "selected", "role")}
     return priced(out)
 
 
