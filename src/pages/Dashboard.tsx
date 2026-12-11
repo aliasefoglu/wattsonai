@@ -378,6 +378,12 @@ function DashboardInner() {
               }
             />
           </div>
+          {a.reference_benchmark && (
+            <p className="mt-2 text-[13px] text-muted">
+              Referans göstəricisi (müqayisə üçün): {num(a.reference_benchmark.total_kwh)} kVt·saat, {a.reference_benchmark.findings} tapıntı · model:{' '}
+              {num(a.reference_benchmark.model_kwh)} kVt·saat, {a.reference_benchmark.model_findings} tapıntı ({num(a.reference_benchmark.model_share_of_reference_pct, 1)}%).
+            </p>
+          )}
 
           <Disclosure title="Analitik detallar" hint="Gözlənilən istehlak, tapıntı sayı və etibar göstəriciləri">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

@@ -66,6 +66,10 @@ def v2_facts(res: dict) -> dict:
                 "ümumi_istehlakdan_pay_faiz": _r(tot["official_kwh"] / tot["total_consumption_kwh"] * 100, 2) if tot.get("total_consumption_kwh") else None,
                 "əlavə_araşdırılmalı": [{"həftə": x["period"], "kənarlaşma_faiz": _r(x["deviation"] * 100, 0), "qərar": x["decision"]}
                                         for x in v.get("additional_candidates") or []]} if v.get("authoritative") else {}),
+            **({"referans_göstəricisi": {"kVt_saat": res["reference_benchmark"]["total_kwh"], "tapıntı": res["reference_benchmark"]["findings"],
+                                        "modelin_referansa_nisbəti_faiz": _r(res["reference_benchmark"]["model_share_of_reference_pct"], 1),
+                                        "qeyd": "Yalnız müqayisə üçündür; rəsmi nəticə modelin hesablamasıdır."}}
+               if res.get("reference_benchmark") else {}),
             "qeyd": ("Bu, rəsmi analiz nəticəsidir (Wattson Audit); bütün səhifələr və Excel eyni rəqəmləri göstərir. Etibar ehtimal faizi deyil; "
                      "səbəblər ehtimaldır və sahədə yoxlanılmalıdır." if v.get("authoritative") else
                      "V2 V1 ilə yanaşı işləyir; etibar ehtimal faizi deyil; səbəblər ehtimaldır və yoxlanılmalıdır.")}
