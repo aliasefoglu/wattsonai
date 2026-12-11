@@ -17,6 +17,7 @@ const Control = lazy(() => import('./pages/Control'))
 const Savings = lazy(() => import('./pages/Savings'))
 const Assistant = lazy(() => import('./pages/Assistant'))
 const Reports = lazy(() => import('./pages/Reports'))
+const EnergyReport = lazy(() => import('./pages/EnergyReport'))
 const Methodology = lazy(() => import('./pages/Methodology'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Engineering = lazy(() => import('./pages/Engineering'))
@@ -121,6 +122,7 @@ export default function App() {
             <Route path="/savings" element={<Savings />} />
             <Route path="/assistant" element={<Assistant />} />
             <Route path="/reports" element={<Reports />} />
+            <Route path="/resources/energy-report" element={<EnergyReport />} />
             <Route path="/methodology" element={<Methodology />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Home />} />

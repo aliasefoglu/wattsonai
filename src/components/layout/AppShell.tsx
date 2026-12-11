@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Bot, ChevronDown, Cpu, Database, FileSpreadsheet, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, Ruler, SearchCheck, Settings, TrendingUp, Upload, X,
+  Bot, ChevronDown, Cpu, Database, FileSpreadsheet, FileText, FlaskConical, LayoutDashboard, LineChart, Menu, PiggyBank, Ruler, SearchCheck, Settings, TrendingUp, Upload, X,
   type LucideIcon,
 } from 'lucide-react'
 import { useApp } from '../../state/store'
@@ -36,6 +36,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Resurslar',
     items: [
       { to: '/reports', label: 'Hesabatlar', hint: 'Hesabat, Excel və CSV ixracı', icon: FileSpreadsheet },
+      { to: '/resources/energy-report', label: 'Rəsmi enerji hesabatı', hint: 'Nazirlər Kabinetinin 258 nömrəli qərarına uyğun hesabat', icon: FileText },
       { to: '/methodology', label: 'Necə işləyir?', hint: 'Metod, dəqiqlik və məhdudiyyətlər', icon: FlaskConical },
       { to: '/assistant', label: 'Qənaətçi AI', hint: 'Enerji köməkçisi ilə söhbət', icon: Bot },
     ],

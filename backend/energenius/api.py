@@ -2057,3 +2057,56 @@ async def engineering_export(analysis_id: str):
     await asyncio.get_running_loop().run_in_executor(None, eng.write_excel, Path(os.fspath(out)), res)
     return FileResponse(out, filename=f"WattsonAI_muhendislik_{r['analysis_id']}.xlsx",
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+# ------------------------------------------------------------------ official energy-efficiency report (CM decision No. 258)
+from . import energy_report   # noqa: E402
+
+REPORT_TEMPLATE = Path(os.environ.get("WATTSON_REPORT_TEMPLATE", str(Path(__file__).resolve().parents[2] / "data" / "reports" / "form_258.docx")))
+REPORT_INPUTS = demo.Scoped(DATA_DIR, "energy_report_inputs.json", False) if demo.ENABLED else DATA_DIR / "energy_report_inputs.json"
+
+
+def _report_inputs() -> dict:
+    return _read_json(REPORT_INPUTS, {}) if Path(os.fspath(REPORT_INPUTS)).exists() else {}
+
+
+def _report_result() -> dict:
+    r = active_result()
+    if not r:
+        raise HTTPException(409, "Dataset yüklənməyib və ya aktiv analiz yoxdur: əvvəlcə dataset yükləyib analiz edin.")
+    return r
+
+
+class ReportInputsIn(BaseModel):
+    inputs: dict = {}
+
+
+@app.get("/api/reports/energy-efficiency")
+async def energy_report_get():
+    r = _report_result()
+    m = energy_report.build_model(r, _report_inputs())
+    m["template_available"] = Path(os.fspath(REPORT_TEMPLATE)).exists()
+    return m
+
+
+@app.put("/api/reports/energy-efficiency/inputs")
+async def energy_report_save(body: ReportInputsIn):
+    if len(json.dumps(body.inputs, ensure_ascii=False)) > 20000:
+        raise HTTPException(413, "Məlumat həddən artıq böyükdür.")
+    clean_in = energy_report.clean_inputs(body.inputs)
+    p = Path(os.fspath(REPORT_INPUTS))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(clean_in, ensure_ascii=False, indent=1), encoding="utf-8")
+    return energy_report.build_model(_report_result(), clean_in)
+
+
+@app.post("/api/reports/energy-efficiency/docx")
+async def energy_report_docx(body: ReportInputsIn | None = None):
+    r = _report_result()
+    if not Path(os.fspath(REPORT_TEMPLATE)).exists():
+        raise HTTPException(503, "Rəsmi hesabat şablonu serverdə tapılmadı.")
+    inputs = energy_report.clean_inputs(body.inputs) if body and body.inputs else _report_inputs()
+    m = energy_report.build_model(r, inputs)
+    out = RUNS / r["analysis_id"] / "report" / m["filename"]
+    await asyncio.get_running_loop().run_in_executor(None, energy_report.write_docx, Path(os.fspath(REPORT_TEMPLATE)), m, Path(os.fspath(out)))
+    return FileResponse(out, filename=m["filename"], media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
