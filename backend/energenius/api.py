@@ -98,13 +98,22 @@ REF_TEMPLATE = Path(__file__).resolve().parents[2] / "data" / "reference-demo" /
 def _state() -> dict:
     # public demo: a new visitor starts with the labelled static "Referans demo analizi" (if its template was built);
     # uploading a dataset replaces it with the live model's own analysis
-    if demo.ENABLED and demo.SESSION.get() and not Path(os.fspath(STATE_FILE)).exists():
-        from . import reference_demo
-        try:
-            if reference_demo.install(REF_TEMPLATE, Path(os.fspath(RUNS))):
-                Path(os.fspath(STATE_FILE)).write_text(json.dumps({"active_analysis": reference_demo.REF_ID}), encoding="utf-8")
-        except OSError:
-            pass
+    if demo.ENABLED and demo.SESSION.get():
+        sf = Path(os.fspath(STATE_FILE))
+        st = _read_json(STATE_FILE, {}) if sf.exists() else {}
+        busy = (st.get("last_job") or {}).get("status") == "running"
+        if st.get("reference_demo_v") != 2 and not busy:     # once per workspace (existing visitors included)
+            from . import reference_demo
+            try:
+                dst = Path(os.fspath(RUNS)) / reference_demo.REF_ID
+                shutil.rmtree(dst, ignore_errors=True)             # always the current template
+                _cache.pop(str(dst / "result.json"), None)
+                if reference_demo.install(REF_TEMPLATE, Path(os.fspath(RUNS))):
+                    st.update(active_analysis=reference_demo.REF_ID, active_dataset=None, current_dataset=None, reference_demo_v=2)
+                    sf.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+            except OSError:
+                pass
+            return st
     return _read_json(STATE_FILE, {})
 
 
