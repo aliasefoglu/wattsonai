@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Eye, FilePen, FileText, RefreshCw } from 'lucide-react'
 import { req } from '../lib/api'
 import { num } from '../lib/format'
@@ -9,8 +9,12 @@ import { RequireAnalysis } from '../components/AnalysisState'
 interface Cell { code: string; col: number; value: string; source: string; section: string; label: string }
 interface Missing { section: string; label: string; field: string }
 interface ReportModel {
+  mode: 'actual' | 'demo'
   year: string
   building_name: string
+  staff: number | null
+  staff_source: string
+  demo_count: number
   building_type: string | null
   total_kwh: number
   area_m2: number | null
@@ -153,31 +157,41 @@ function EnergyReportInner() {
   const [view, setView] = useState<'none' | 'preview' | 'form'>('none')
   const [form, setForm] = useState<Record<string, unknown>>({})
   const [msg, setMsg] = useState<string | null>(null)
+  const [mode, setMode] = useState<'actual' | 'demo'>('actual')
+  const dirty = useRef(false)
 
   const load = async () => {
     setErr(null)
     try {
-      const r = await req<ReportModel>('/reports/energy-efficiency')
+      const r = await req<ReportModel>(`/reports/energy-efficiency?mode=${mode}`)
       setM(r)
-      setForm(r.inputs || {})
+      if (!dirty.current) setForm(r.inputs || {})
     } catch (e) {
       setErr((e as Error).message)
     }
   }
   useEffect(() => {
     setM(null)
+    dirty.current = false
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aid])
+  }, [aid, mode])
+  // entered data is saved automatically; the Word document is always generated from the current data
+  useEffect(() => {
+    if (!dirty.current) return
+    const t = window.setTimeout(() => void save(true), 900)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form])
 
-  const save = async () => {
-    setBusy(true)
+  const save = async (auto = false) => {
+    if (!auto) setBusy(true)
     setMsg(null)
     try {
-      const r = await req<ReportModel>('/reports/energy-efficiency/inputs', { method: 'PUT', json: { inputs: form } })
+      const r = await req<ReportModel>('/reports/energy-efficiency/inputs', { method: 'PUT', json: { inputs: form, mode } })
       setM(r)
-      setForm(r.inputs || {})
-      setMsg('Məlumatlar yadda saxlanıldı.')
+      if (!auto) setForm(r.inputs || {})
+      setMsg(auto ? 'Yadda saxlanıldı — Word sənədi yeni məlumatlarla hazırlanacaq.' : 'Məlumatlar yadda saxlanıldı.')
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -188,7 +202,7 @@ function EnergyReportInner() {
     setBusy(true)
     setErr(null)
     try {
-      const res = await fetch('/api/reports/energy-efficiency/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inputs: form }) })
+      const res = await fetch('/api/reports/energy-efficiency/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inputs: form, mode }) })
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { detail?: string }).detail || `Xəta ${res.status}`)
       const blob = await res.blob()
       const a = document.createElement('a')
@@ -241,14 +255,23 @@ function EnergyReportInner() {
             <Kpi label="Bina adı" value={<span className="text-[20px]">{m.building_name}</span>} sub={m.building_type ?? undefined} />
             <Kpi label="Ümumi illik enerji istehlakı" value={num(m.total_kwh)} unit="kVt·saat" sub="Faktiki dataset" />
             <Kpi label="Bina sahəsi" value={m.area_m2 != null ? num(m.area_m2) : '—'} unit="m²" sub={m.area_source} />
+            <Kpi label="İşçi sayı" value={m.staff != null ? num(m.staff) : '—'} unit="nəfər" sub={m.staff_source} />
             <Kpi label="Avadanlıq kateqoriyaları" value={`${m.equipment_count}`} sub="Avadanlıq inventarı" />
-            <Kpi label="Avtomatik doldurulmuş xanalar" value={`${m.auto_count}`} sub={`+ ${m.user_count} istifadəçi məlumatı`} tone="good" />
-            <Kpi label="Əlavə məlumat tələb edən xanalar" value={`${m.missing_count}`} sub="Boş saxlanılır, uydurulmur" tone={m.missing_count ? 'warn' : 'good'} />
-            <Kpi label="Tədbirlər üzrə qənaət hədəfi" value={num(m.measures_total_kwh / 1000, 1)} unit="min kVt·saat" sub={m.savings_source} />
+            <Kpi label="Avtomatik doldurulmuş xanalar" value={`${m.auto_count}`} sub={`+ ${m.user_count} istifadəçi${m.mode === 'demo' ? ` · ${m.demo_count} nümunə` : ''}`} tone="good" />
+            <Kpi label="Əlavə məlumat tələb edən xanalar" value={`${m.missing_count}`} sub="Sənəddə status ilə qeyd olunur" tone={m.missing_count ? 'warn' : 'good'} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-semibold text-slate">Hesabat növü:</span>
+            {([['actual', 'Faktiki məlumatlar əsasında hesabat'], ['demo', 'Nümunə müəssisə üçün nümayiş hesabatı']] as const).map(([k, t]) => (
+              <button key={k} onClick={() => setMode(k)} className={`rounded-full border px-3 py-1.5 text-[12.5px] font-semibold ${mode === k ? 'border-[#176B49] bg-[#176B49] text-white' : 'border-line bg-surface text-slate hover:border-[#176B49]'}`}>
+                {t}
+              </button>
+            ))}
+            {mode === 'demo' && <span className="text-[11.5px] text-slate-2">Çatışmayan məlumatlar «nümunə» kimi işarələnmiş fərziyyələrlə doldurulur; rəsmi təqdim üçün deyil.</span>}
           </div>
           {msg && <Notice tone="info">{msg}</Notice>}
           {view === 'form' && (
-            <Card title="Məlumatları tamamla" subtitle="Datasetdə olmayan məlumatlar. Boş saxlanılan xanalar sənəddə boş qalır; sıfırla doldurulmur." pad>
+            <Card title="Məlumatları tamamla" subtitle="Datasetdə olmayan məlumatlar. Daxil edilməyən məlumatlar sənəddə status ilə qeyd olunur; sıfırla doldurulmur. Dəyişikliklər avtomatik yadda saxlanılır." pad>
               <div className="space-y-5">
                 {GROUPS.map((g) => (
                   <div key={g.title}>
@@ -258,14 +281,14 @@ function EnergyReportInner() {
                         .filter((f) => !f.when || form[f.when] === 'yes')
                         .map((f) => (
                           <div key={f.key} className={f.type === 'check' || MULTI.has(f.key) ? 'sm:col-span-2 lg:col-span-3' : ''}>
-                            <Input f={f} v={form[f.key]} set={(x) => setForm((s) => ({ ...s, [f.key]: x }))} />
+                            <Input f={f} v={form[f.key]} set={(x) => { dirty.current = true; setForm((s) => ({ ...s, [f.key]: x })) }} />
                           </div>
                         ))}
                     </div>
                   </div>
                 ))}
                 <div className="flex gap-2">
-                  <button className="btn btn-primary" onClick={save} disabled={busy}>Yadda saxla</button>
+                  <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>Yadda saxla</button>
                   <button className="btn" onClick={() => setView('preview')}>Önizləmə</button>
                 </div>
               </div>
@@ -298,7 +321,7 @@ function EnergyReportInner() {
             </Card>
           )}
           {m.missing.length > 0 && (
-            <Card title="Əlavə məlumat tələb edən xanalar" subtitle="Bu xanalar sənəddə boş qalır" actions={<button className="btn" onClick={() => setView('form')}>Tamamla</button>}>
+            <Card title="Əlavə məlumat tələb edən xanalar" subtitle="Sənəddə «Təsdiq tələb olunur» və ya «Məlumat təqdim edilməyib» kimi qeyd olunur" actions={<button className="btn" onClick={() => setView('form')}>Tamamla</button>}>
               <ul className="grid gap-x-6 gap-y-1 text-[12.5px] text-slate sm:grid-cols-2">
                 {m.missing.map((x) => (
                   <li key={x.field + x.label}><span className="font-mono text-[11px] text-slate-2">Bölmə {x.section}</span> · {x.label}</li>

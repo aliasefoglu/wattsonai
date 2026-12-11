@@ -2079,12 +2079,17 @@ def _report_result() -> dict:
 
 class ReportInputsIn(BaseModel):
     inputs: dict = {}
+    mode: str = "actual"          # "actual" (facts only) | "demo" (sample organisation, marked "NÜMUNƏ")
+
+
+def _mode(m: str | None) -> str:
+    return "demo" if m == "demo" else "actual"
 
 
 @app.get("/api/reports/energy-efficiency")
-async def energy_report_get():
+async def energy_report_get(mode: str = "actual"):
     r = _report_result()
-    m = energy_report.build_model(r, _report_inputs())
+    m = energy_report.build_model(r, _report_inputs(), _mode(mode))
     m["template_available"] = Path(os.fspath(REPORT_TEMPLATE)).exists()
     return m
 
@@ -2097,7 +2102,9 @@ async def energy_report_save(body: ReportInputsIn):
     p = Path(os.fspath(REPORT_INPUTS))
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(clean_in, ensure_ascii=False, indent=1), encoding="utf-8")
-    return energy_report.build_model(_report_result(), clean_in)
+    m = energy_report.build_model(_report_result(), clean_in, _mode(body.mode))
+    m["template_available"] = Path(os.fspath(REPORT_TEMPLATE)).exists()
+    return m
 
 
 @app.post("/api/reports/energy-efficiency/docx")
@@ -2106,7 +2113,7 @@ async def energy_report_docx(body: ReportInputsIn | None = None):
     if not Path(os.fspath(REPORT_TEMPLATE)).exists():
         raise HTTPException(503, "Rəsmi hesabat şablonu serverdə tapılmadı.")
     inputs = energy_report.clean_inputs(body.inputs) if body and body.inputs else _report_inputs()
-    m = energy_report.build_model(r, inputs)
+    m = energy_report.build_model(r, inputs, _mode(body.mode if body else None))
     out = RUNS / r["analysis_id"] / "report" / m["filename"]
     await asyncio.get_running_loop().run_in_executor(None, energy_report.write_docx, Path(os.fspath(REPORT_TEMPLATE)), m, Path(os.fspath(out)))
     return FileResponse(out, filename=m["filename"], media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
