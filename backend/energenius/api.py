@@ -102,14 +102,14 @@ def _state() -> dict:
         sf = Path(os.fspath(STATE_FILE))
         st = _read_json(STATE_FILE, {}) if sf.exists() else {}
         busy = (st.get("last_job") or {}).get("status") == "running"
-        if st.get("reference_demo_v") != 2 and not busy:     # once per workspace (existing visitors included)
+        if st.get("reference_demo_v") != 3 and not busy:     # once per workspace (existing visitors included)
             from . import reference_demo
             try:
                 dst = Path(os.fspath(RUNS)) / reference_demo.REF_ID
                 shutil.rmtree(dst, ignore_errors=True)             # always the current template
                 _cache.pop(str(dst / "result.json"), None)
                 if reference_demo.install(REF_TEMPLATE, Path(os.fspath(RUNS))):
-                    st.update(active_analysis=reference_demo.REF_ID, active_dataset=None, current_dataset=None, reference_demo_v=2)
+                    st.update(active_analysis=reference_demo.REF_ID, active_dataset=None, current_dataset=None, reference_demo_v=3)
                     sf.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError:
                 pass
@@ -1542,7 +1542,8 @@ async def ai_greeting():
 def _ids(s: str | None) -> list[str] | None:
     if not s:
         return None
-    return [x for x in s.split(",") if re.fullmatch(r"EV-[A-F0-9]{6}-\d{2}", x)]
+    ids = [x for x in s.split(",") if re.fullmatch(r"(EV|WA)-[A-F0-9]{6}-\d{2}|REF-\d{2}", x)]
+    return ids or None          # nothing valid: fall back to the official selection, never an empty table
 
 
 @app.get("/api/export/{analysis_id}/official")

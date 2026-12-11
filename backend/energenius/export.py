@@ -212,7 +212,8 @@ def write_exports(result: dict, out_dir: Path, hourly: pd.DataFrame | None = Non
                              "Mənbə": it["provenance"]})
     sav = pd.DataFrame(sav_rows)
     meta = pd.DataFrame([
-        *([("Rejim", result["reference_demo"]["note"])] if result.get("reference_demo") else []),
+        *([("Rejim", result["reference_demo"]["note"]), ("Referans demo mənbəyi", result["reference_demo"].get("source", ""))]
+          if result.get("reference_demo") else []),
         ("Analiz ID", result["analysis_id"]), ("Dataset", result["dataset_name"]),
         ("Dataset barmaq izi (SHA-256/16)", result["dataset_fingerprint"]), ("Analiz vaxtı", result["created_at"]),
         ("Model versiyası", result["model_version"]), ("Dövr", f"{result['dataset_period']['start']} — {result['dataset_period']['end']}"),

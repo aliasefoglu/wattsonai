@@ -96,7 +96,7 @@ def build(run_dir: Path, reference_xlsx: Path, out_dir: Path, tariff: float = 0.
                     "annual_savings_azn_base": sav["scenarios"]["base"]["total_annual_azn"],
                     "waste_cost_azn": excess * tariff},
            "monthly": monthly, "events": events, "savings": sav, "intelligence": None, "reference_benchmark": None, "v1": None,
-           "reference_demo": {"label": LABEL, "note": NOTE, "total_kwh": total, "excess_kwh": excess, "findings": len(events),
+           "reference_demo": {"label": LABEL, "note": NOTE, "source": f"Mənbə: {reference_xlsx.name} (vərəq 'Tapıntılar'); saatlıq data: {r['dataset_name']}", "total_kwh": total, "excess_kwh": excess, "findings": len(events),
                               "waste_share": excess / total, "waste_cost_azn": excess * tariff, "tariff": tariff},
            "limitations": [NOTE] + list(r.get("limitations") or [])}
     if out_dir.exists():
